@@ -11,7 +11,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('help', 'lock', 'install', 'migrate', 'run', 'lint', 'format', 'typecheck',
         'test', 'test-unit', 'test-live', 'check', 'synthetic-validate', 'synthetic-manifest',
-        'seed-dev', 'reset-seed-dev', 'seed-test', 'reset-seed-test')]
+        'phase3-expectations', 'seed-dev', 'reset-seed-dev', 'seed-test', 'reset-seed-test')]
     [string]$Task = 'help'
 )
 
@@ -50,8 +50,10 @@ Usage: .\tasks.ps1 <task>
   check       lint + typecheck + test
 
 Synthetic data (dataset p2-v1; never run by check/test/migrate):
-  synthetic-validate  Generate + validate in memory, check the committed manifest (no DB)
+  synthetic-validate  Generate + validate in memory, check the committed manifest and the
+                      Phase 3 authorization expectations (no DB)
   synthetic-manifest  Regenerate data/golden/scenarios.json
+  phase3-expectations Regenerate data/golden/phase3_authorization.json (no DB)
   seed-dev            Seed DATABASE_URL if empty; no-op if identical; else refuse
                       (requires APP_ENV=development)
   reset-seed-dev      DESTRUCTIVE: truncate + reseed DATABASE_URL in one transaction
@@ -90,6 +92,7 @@ try {
         }
         'synthetic-validate' { Invoke-Uv run --locked python -m support_ops.synthetic validate }
         'synthetic-manifest' { Invoke-Uv run --locked python -m support_ops.synthetic manifest }
+        'phase3-expectations' { Invoke-Uv run --locked python -m support_ops.synthetic authorization-expectations }
         'seed-dev' { Invoke-Uv run --locked python -m support_ops.synthetic seed --target development }
         'reset-seed-dev' { Invoke-Uv run --locked python -m support_ops.synthetic reset-seed --target development }
         'seed-test' {

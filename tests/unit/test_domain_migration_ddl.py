@@ -1,8 +1,9 @@
-"""Offline checks that migration 0002 matches the ORM schema (no database needed).
+"""Offline checks that migrations 0002 and 0003 match the ORM schema (no database needed).
 
-The migration is hand-written with frozen enum values, so these tests compare its rendered
-PostgreSQL DDL with DDL compiled from ``support_ops.db.schema`` column by column and
-constraint by constraint. The integration suite repeats the comparison against a real
+The migrations are hand-written with frozen enum values, so these tests compare their
+rendered PostgreSQL DDL with DDL compiled from ``support_ops.db.schema`` column by column and
+constraint by constraint: ``0002`` against the ORM minus the Phase 3 additions, and ``0003``
+against exactly those additions. The integration suite repeats the comparison against a real
 database with Alembic's ``compare_metadata``.
 """
 
@@ -23,6 +24,7 @@ from support_ops.db.schema import Base
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE_0 = "0001_enable_pgvector"
 PHASE_1 = "0002_create_domain_schema"
+PHASE_3 = "0003_action_execution_controls"
 CORE_TABLES = {
     "customers", "products", "orders", "order_items", "shipments", "payments", "refunds",
     "returns", "replacements", "inventory", "cases", "actions", "approvals", "audit_log",
@@ -32,6 +34,30 @@ CHILD_TABLES = {
     "action_items", "action_policy_references", "action_triggered_rules", "refund_items",
     "return_items", "replacement_items",
 }  # fmt: skip
+
+PHASE_3_ACTION_COLUMNS = {
+    "semantic_fingerprint", "currency", "shipping_amount", "authorization_policy_version",
+    "provider_operation", "provider_reference", "provider_diagnostic", "failure_code",
+    "reconciliation_attempts", "last_reconciled_at",
+}  # fmt: skip
+PHASE_3_ACTION_CHECKS = {
+    "semantic_fingerprint_format", "currency", "currency_matches_amount",
+    "shipping_amount_within_amount", "policy_version_matches_decision",
+    "authorization_policy_version_not_blank", "provider_operation",
+    "provider_operation_matches_status", "provider_reference_matches_status",
+    "provider_reference_not_blank", "provider_diagnostic", "unknown_requires_provider_diagnostic",
+    "failure_code", "failure_code_matches_status", "reconciliation_attempts_non_negative",
+    "last_reconciled_at_matches_attempts",
+}  # fmt: skip
+PHASE_3_INDEXES = {"uq_actions_semantic_fingerprint_active", "uq_actions_order_id_in_flight"}
+REFUND_CHECK = "CONSTRAINT ck_actions_refund_requires_positive_amount CHECK "
+PHASE_1_REFUND_CHECK = (
+    REFUND_CHECK + "(action_type <> 'refund' OR (amount IS NOT NULL AND amount > 0))"
+)
+PHASE_3_ACTION_ITEM_PARTS = {
+    "amount NUMERIC(12, 2)",
+    "CONSTRAINT ck_action_items_amount_non_negative CHECK (amount IS NULL OR amount >= 0)",
+}
 
 _CREATE_TABLE = re.compile(r"CREATE TABLE (\w+) \((.*?)\n\)", re.DOTALL)
 _CREATE_INDEX = re.compile(r"CREATE (?:UNIQUE )?INDEX \w+ ON .*")
@@ -56,6 +82,23 @@ def _indexes(sql: str) -> set[str]:
     return {match.group(0).rstrip(";").strip() for match in _CREATE_INDEX.finditer(sql)}
 
 
+def _orm_ddl() -> tuple[dict[str, set[str]], dict[str, str]]:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    tables: dict[str, set[str]] = {}
+    indexes: dict[str, str] = {}
+    for table in Base.metadata.sorted_tables:
+        tables.update(_table_parts(str(CreateTable(table).compile(dialect=dialect))))
+        for index in table.indexes:
+            indexes[str(index.name)] = str(CreateIndex(index).compile(dialect=dialect)).strip()
+    return tables, indexes
+
+
+def _is_phase_3_action_part(part: str) -> bool:
+    return part.split(" ", 1)[0] in PHASE_3_ACTION_COLUMNS or any(
+        part.startswith(f"CONSTRAINT ck_actions_{name} CHECK") for name in PHASE_3_ACTION_CHECKS
+    )
+
+
 @pytest.fixture(scope="module")
 def upgrade_sql() -> str:
     return _offline_sql("upgrade", f"{PHASE_0}:{PHASE_1}")
@@ -66,6 +109,16 @@ def downgrade_sql() -> str:
     return _offline_sql("downgrade", f"{PHASE_1}:{PHASE_0}")
 
 
+@pytest.fixture(scope="module")
+def phase_3_upgrade_sql() -> str:
+    return _offline_sql("upgrade", f"{PHASE_1}:{PHASE_3}")
+
+
+@pytest.fixture(scope="module")
+def phase_3_downgrade_sql() -> str:
+    return _offline_sql("downgrade", f"{PHASE_3}:{PHASE_1}")
+
+
 def test_schema_defines_the_architecture_tables_plus_item_children() -> None:
     configure_mappers()
 
@@ -73,14 +126,12 @@ def test_schema_defines_the_architecture_tables_plus_item_children() -> None:
 
 
 def test_migration_ddl_matches_orm_metadata(upgrade_sql: str) -> None:
-    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
-    expected_tables: dict[str, set[str]] = {}
-    expected_indexes: set[str] = set()
-    for table in Base.metadata.sorted_tables:
-        expected_tables.update(_table_parts(str(CreateTable(table).compile(dialect=dialect))))
-        expected_indexes |= {
-            str(CreateIndex(index).compile(dialect=dialect)).strip() for index in table.indexes
-        }
+    expected_tables, orm_indexes = _orm_ddl()
+    actions = {p for p in expected_tables["actions"] if not _is_phase_3_action_part(p)}
+    actions = {p for p in actions if not p.startswith(REFUND_CHECK)} | {PHASE_1_REFUND_CHECK}
+    expected_tables["actions"] = actions
+    expected_tables["action_items"] -= PHASE_3_ACTION_ITEM_PARTS
+    expected_indexes = {ddl for name, ddl in orm_indexes.items() if name not in PHASE_3_INDEXES}
 
     actual_tables = _table_parts(upgrade_sql)
 
@@ -88,6 +139,60 @@ def test_migration_ddl_matches_orm_metadata(upgrade_sql: str) -> None:
     for name, parts in expected_tables.items():
         assert actual_tables[name] == parts, name
     assert _indexes(upgrade_sql) == expected_indexes
+
+
+def test_phase_3_migration_adds_exactly_the_orm_phase_3_changes(phase_3_upgrade_sql: str) -> None:
+    orm_tables, orm_indexes = _orm_ddl()
+    action_parts = {p for p in orm_tables["actions"] if _is_phase_3_action_part(p)}
+    action_parts.add(next(p for p in orm_tables["actions"] if p.startswith(REFUND_CHECK)))
+
+    assert {p.split(" ", 1)[0] for p in action_parts if not p.startswith("CONSTRAINT")} == (
+        PHASE_3_ACTION_COLUMNS
+    )
+    for part in action_parts:
+        verb = "ADD" if part.startswith("CONSTRAINT") else "ADD COLUMN"
+        assert f"ALTER TABLE actions {verb} {part};" in phase_3_upgrade_sql, part
+    for part in PHASE_3_ACTION_ITEM_PARTS:
+        assert part in orm_tables["action_items"]
+        verb = "ADD" if part.startswith("CONSTRAINT") else "ADD COLUMN"
+        assert f"ALTER TABLE action_items {verb} {part};" in phase_3_upgrade_sql, part
+    assert _indexes(phase_3_upgrade_sql) == {orm_indexes[name] for name in PHASE_3_INDEXES}
+    added = re.findall(r"ALTER TABLE (\w+) ADD (?:COLUMN )?(\w+ \w+)", phase_3_upgrade_sql)
+    assert len(added) == len(action_parts) + len(PHASE_3_ACTION_ITEM_PARTS)
+
+
+def test_phase_3_migration_refuses_existing_actions_and_makes_audit_log_append_only(
+    phase_3_upgrade_sql: str,
+) -> None:
+    assert "IF EXISTS (SELECT 1 FROM actions) THEN" in phase_3_upgrade_sql
+    assert "ALTER TABLE actions DROP CONSTRAINT ck_actions_refund_requires_positive_amount" in (
+        phase_3_upgrade_sql
+    )
+    assert (
+        "CREATE TRIGGER trg_audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log "
+        "FOR EACH ROW EXECUTE FUNCTION reject_audit_log_mutation()"
+    ) in phase_3_upgrade_sql
+    assert "INSERT INTO" not in phase_3_upgrade_sql.replace("INSERT INTO alembic_version", "")
+    assert "TRUNCATE" not in phase_3_upgrade_sql
+
+
+def test_phase_3_downgrade_reverses_every_change(
+    phase_3_downgrade_sql: str, phase_3_upgrade_sql: str
+) -> None:
+    for column in PHASE_3_ACTION_COLUMNS:
+        assert f"ALTER TABLE actions DROP COLUMN {column};" in phase_3_downgrade_sql
+    assert "ALTER TABLE action_items DROP COLUMN amount;" in phase_3_downgrade_sql
+    for name in PHASE_3_ACTION_CHECKS:
+        assert f"DROP CONSTRAINT ck_actions_{name};" in phase_3_downgrade_sql
+    for index in PHASE_3_INDEXES:
+        assert f"DROP INDEX {index};" in phase_3_downgrade_sql
+    assert f"ALTER TABLE actions ADD {PHASE_1_REFUND_CHECK};" in phase_3_downgrade_sql
+    assert "DROP TRIGGER IF EXISTS trg_audit_log_append_only ON audit_log" in phase_3_downgrade_sql
+    assert "DROP FUNCTION IF EXISTS reject_audit_log_mutation()" in phase_3_downgrade_sql
+    assert "DROP TABLE" not in phase_3_downgrade_sql
+    assert "DROP EXTENSION" not in phase_3_downgrade_sql.upper()
+    assert "trg_refunds_append_only" not in phase_3_downgrade_sql
+    assert f"version_num='{PHASE_1}'" in phase_3_downgrade_sql
 
 
 def test_money_columns_are_numeric_12_2_and_no_float_columns_exist() -> None:

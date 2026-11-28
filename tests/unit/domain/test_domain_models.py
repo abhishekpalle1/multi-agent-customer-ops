@@ -184,12 +184,19 @@ def test_customer_context_requires_customer_id() -> None:
     assert AuthContext(role=Role.CUSTOMER, customer_id="CUST-10").customer_id == "CUST-10"
     with pytest.raises(ValidationError, match="requires customer_id"):
         AuthContext(role=Role.CUSTOMER)
+    with pytest.raises(ValidationError, match="must not carry a supervisor_id"):
+        AuthContext(role=Role.CUSTOMER, customer_id="CUST-10", supervisor_id="SUP-1")
 
 
-def test_supervisor_context_must_not_carry_customer_id() -> None:
-    assert AuthContext(role=Role.SUPERVISOR).customer_id is None
-    with pytest.raises(ValidationError, match="must not carry"):
-        AuthContext(role=Role.SUPERVISOR, customer_id="CUST-10")
+def test_supervisor_context_requires_supervisor_id_and_no_customer_id() -> None:
+    supervisor = AuthContext(role=Role.SUPERVISOR, supervisor_id="SUP-1")
+    assert (supervisor.customer_id, supervisor.supervisor_id) == (None, "SUP-1")
+    with pytest.raises(ValidationError, match="requires supervisor_id"):
+        AuthContext(role=Role.SUPERVISOR)
+    with pytest.raises(ValidationError, match="must not carry a customer_id"):
+        AuthContext(role=Role.SUPERVISOR, supervisor_id="SUP-1", customer_id="CUST-10")
+    with pytest.raises(ValidationError):
+        AuthContext(role=Role.SUPERVISOR, supervisor_id="CUST-10")
 
 
 # --- Trusted order facts --------------------------------------------------------------

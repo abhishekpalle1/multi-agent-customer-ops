@@ -5,6 +5,7 @@ is left unchanged. Expected failures run inside savepoints and are matched by SQ
 constraint name.
 """
 
+import hashlib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -35,8 +36,11 @@ from support_ops.domain.enums import (
     AuthorizationDecision,
     CaseStatus,
     Currency,
+    ExecutionFailureCode,
     OrderStatus,
     PaymentStatus,
+    ProviderDiagnostic,
+    ProviderOperation,
     RequestReason,
     ShipmentStatus,
 )
@@ -72,6 +76,9 @@ def _item(item_id: str, order_id: str, **overrides: Any) -> dict[str, Any]:
 
 
 def _action(action_id: str, key: str, **overrides: Any) -> dict[str, Any]:
+    """A valid action row. Phase 3 (``0003``) columns are filled consistently: a fingerprint
+    unique per action, a currency for the amount, and the authorization policy version
+    whenever a decision is present, so each negative test violates only its own CHECK."""
     values: dict[str, Any] = {
         "action_id": action_id,
         "case_id": "CASE-ITEST-1",
@@ -80,9 +87,13 @@ def _action(action_id: str, key: str, **overrides: Any) -> dict[str, Any]:
         "status": ActionStatus.PROPOSED,
         "reason": RequestReason.DAMAGED_ITEM,
         "amount": Decimal("52.00"),
+        "currency": Currency.USD,
         "idempotency_key": key,
+        "semantic_fingerprint": hashlib.sha256(action_id.encode()).hexdigest(),
     }
     values.update(overrides)
+    if values.get("authorization_decision") is not None:
+        values.setdefault("authorization_policy_version", "p3-auth-2026.11")
     return values
 
 
@@ -323,7 +334,8 @@ def test_action_idempotency_key_is_globally_unique(db: Connection) -> None:
 
 
 def _timestamps_for(status: ActionStatus) -> dict[str, Any]:
-    """Execution/completion timestamps that satisfy their own CHECKs for ``status``."""
+    """Execution/completion timestamps (and, since ``0003``, provider outcome fields) that
+    satisfy their own CHECKs for ``status``."""
     values: dict[str, Any] = {}
     if status in {
         ActionStatus.EXECUTING,
@@ -332,8 +344,15 @@ def _timestamps_for(status: ActionStatus) -> dict[str, Any]:
         ActionStatus.UNKNOWN,
     }:
         values["execution_started_at"] = NOW
+        values["provider_operation"] = ProviderOperation.PAYMENT_REFUND
     if status in {ActionStatus.SUCCEEDED, ActionStatus.FAILED}:
         values["completed_at"] = NOW
+    if status is ActionStatus.SUCCEEDED:
+        values["provider_reference"] = "PRF-ITEST-1"
+    if status is ActionStatus.FAILED:
+        values["failure_code"] = ExecutionFailureCode.PROVIDER_REJECTED
+    if status is ActionStatus.UNKNOWN:
+        values["provider_diagnostic"] = ProviderDiagnostic.TIMEOUT
     return values
 
 
@@ -428,7 +447,16 @@ def test_valid_status_and_decision_combinations_are_accepted(
             },
             "ck_actions_decided_at_matches_decision",
         ),
-        ({"amount": None}, "ck_actions_refund_requires_positive_amount"),
+        (
+            {
+                "status": ActionStatus.AUTHORIZED,
+                "authorization_decision": AuthorizationDecision.ALLOW,
+                "decided_at": NOW,
+                "amount": None,
+                "currency": None,
+            },
+            "ck_actions_refund_requires_positive_amount",
+        ),
         ({"idempotency_key": "not-a-sha"}, "ck_actions_idempotency_key_format"),
         (
             {
@@ -436,6 +464,8 @@ def test_valid_status_and_decision_combinations_are_accepted(
                 "authorization_decision": AuthorizationDecision.ALLOW,
                 "decided_at": NOW,
                 "execution_started_at": NOW,
+                "provider_operation": ProviderOperation.PAYMENT_REFUND,
+                "provider_reference": "PRF-ITEST-1",
             },
             "ck_actions_completed_at_matches_status",
         ),

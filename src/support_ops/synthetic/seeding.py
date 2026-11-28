@@ -6,7 +6,9 @@ engine is created, and log lines show only a sanitized target identity.
 
 - **Seed** (non-destructive) inserts the dataset into empty tables in one transaction, is a
   verified no-op when the persisted rows already equal the dataset, and otherwise refuses.
-  It never updates or deletes rows, and never migrates.
+  It never updates or deletes rows, and never migrates. Once any operational row exists
+  (cases, actions, approvals, returns, replacements, audit log, outbox, for example from
+  Phase 3 services), seeding refuses: it never erases operational history implicitly.
 - **Reset + seed** (destructive, separately guarded) truncates the Phase-2-owned business
   and transactional tables, inserts the dataset, and reconciles, all in one transaction, so
   any failure rolls back to the previous contents. ``policy_docs``/``policy_chunks`` are
@@ -36,7 +38,7 @@ from support_ops.db.locks import DEVELOPMENT_SEED_LOCK_KEY, TEST_DATABASE_LOCK_K
 from support_ops.db.schema import Base
 from support_ops.db.session import create_db_engine
 from support_ops.synthetic.dataset import PreparedDataset, prepare_dataset
-from support_ops.synthetic.dataset_config import REQUIRED_SCHEMA_REVISION, SEEDED_TABLES
+from support_ops.synthetic.dataset_config import COMPATIBLE_SCHEMA_REVISIONS, SEEDED_TABLES
 from support_ops.synthetic.reconcile import persisted_fingerprints, reconcile
 from support_ops.synthetic.records import record_values, table_fingerprints
 
@@ -116,10 +118,10 @@ def schema_revision(connection: Connection) -> str | None:
 
 def require_schema_revision(connection: Connection) -> None:
     revision = schema_revision(connection)
-    if revision != REQUIRED_SCHEMA_REVISION:
+    if revision not in COMPATIBLE_SCHEMA_REVISIONS:
         raise SeedError(
-            f"Database schema revision is {revision!r}; synthetic data requires "
-            f"{REQUIRED_SCHEMA_REVISION}. Run the migrate task first."
+            f"Database schema revision is {revision!r}; synthetic data requires one of "
+            f"{sorted(COMPATIBLE_SCHEMA_REVISIONS)}. Run the migrate task first."
         )
 
 

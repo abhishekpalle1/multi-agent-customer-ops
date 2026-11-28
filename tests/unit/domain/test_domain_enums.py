@@ -48,7 +48,11 @@ def test_enum_values_serialize_and_validate_from_json() -> None:
     context = AuthContext.model_validate_json('{"role": "customer", "customer_id": "CUST-10"}')
 
     assert context.role is Role.CUSTOMER
-    assert context.model_dump(mode="json") == {"role": "customer", "customer_id": "CUST-10"}
+    assert context.model_dump(mode="json") == {
+        "role": "customer",
+        "customer_id": "CUST-10",
+        "supervisor_id": None,
+    }
 
 
 @pytest.mark.parametrize("raw", ["admin", "CUSTOMER", "Customer", "", "supervisor "])
