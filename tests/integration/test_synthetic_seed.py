@@ -3,11 +3,12 @@
 Non-destructive tests seed inside a transaction that is always rolled back, so they never
 change the shared test database. Destructive tests (``destructive_db``) run only when every
 destructive-test guard passes, hold the test-database advisory lock exclusively, and require
-a clean baseline: schema at ``0002_create_domain_schema`` and every Phase-2-owned business /
-transactional table empty. If those tables already hold data (for example a manually seeded
-test dataset), the destructive tests are skipped with the reason shown rather than deleting
-it. After each destructive test, a ``finally`` block restores that baseline (Phase-2-owned
-tables truncated, schema at head) and leaves ``policy_docs``/``policy_chunks`` untouched.
+a clean baseline: schema at a compatible revision (``0002`` or ``0003``) and every
+Phase-2-owned business / transactional table empty. If those tables already hold data (for
+example a manually seeded test dataset), the destructive tests are skipped with the reason
+shown rather than deleting it. After each destructive test, a ``finally`` block restores that
+baseline (Phase-2-owned tables truncated, schema unchanged) and leaves
+``policy_docs``/``policy_chunks`` untouched.
 """
 
 import dataclasses
@@ -16,7 +17,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
-from migration_helpers import current_revision
+from migration_helpers import HEAD_REVISION, current_revision
 from sqlalchemy import Connection, Engine, func, insert, select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -25,7 +26,7 @@ from support_ops.db.schema import Base, Customer, PolicyDoc
 from support_ops.db.session import create_db_engine
 from support_ops.synthetic import seeding
 from support_ops.synthetic.dataset import PreparedDataset, prepare_dataset
-from support_ops.synthetic.dataset_config import REQUIRED_SCHEMA_REVISION
+from support_ops.synthetic.dataset_config import COMPATIBLE_SCHEMA_REVISIONS
 from support_ops.synthetic.reconcile import (
     persisted_fingerprints,
     persisted_row_counts,
@@ -119,8 +120,10 @@ def _assert_ledger_is_immutable(connection: Connection) -> None:
 # --- Non-destructive -------------------------------------------------------------------
 
 
-def test_schema_is_at_the_required_revision(test_engine: Engine) -> None:
-    assert current_revision(test_engine) == REQUIRED_SCHEMA_REVISION
+def test_schema_is_at_a_compatible_head_revision(test_engine: Engine) -> None:
+    revision = current_revision(test_engine)
+    assert revision == HEAD_REVISION
+    assert revision in COMPATIBLE_SCHEMA_REVISIONS
 
 
 def test_seed_inside_a_rolled_back_transaction(
@@ -175,10 +178,10 @@ def clean_baseline(exclusive_test_database: Engine) -> Iterator[Engine]:
     """Require (never create) the clean baseline, then always restore it afterwards."""
     engine = exclusive_test_database
     revision = current_revision(engine)
-    if revision != REQUIRED_SCHEMA_REVISION:
+    if revision not in COMPATIBLE_SCHEMA_REVISIONS:
         pytest.skip(
-            f"Destructive synthetic-data tests need schema {REQUIRED_SCHEMA_REVISION}; "
-            f"found {revision!r}."
+            f"Destructive synthetic-data tests need a schema in "
+            f"{sorted(COMPATIBLE_SCHEMA_REVISIONS)}; found {revision!r}."
         )
     occupied = sorted(table for table, rows in _owned_counts(engine).items() if rows)
     if occupied:
@@ -193,7 +196,7 @@ def clean_baseline(exclusive_test_database: Engine) -> Iterator[Engine]:
     finally:
         with engine.begin() as connection:
             reset_owned_tables(connection)
-        assert current_revision(engine) == REQUIRED_SCHEMA_REVISION
+        assert current_revision(engine) == revision
         assert not any(_owned_counts(engine).values())
         assert _policy_counts(engine) == policy_before
 

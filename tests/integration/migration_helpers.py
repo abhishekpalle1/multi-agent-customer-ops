@@ -9,6 +9,8 @@ from sqlalchemy import Connection, Engine, text
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE_0_REVISION = "0001_enable_pgvector"
 PHASE_1_REVISION = "0002_create_domain_schema"
+PHASE_3_REVISION = "0003_action_execution_controls"
+HEAD_REVISION = PHASE_3_REVISION
 
 
 def alembic_config(connection: Connection | None = None) -> Config:

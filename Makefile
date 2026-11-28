@@ -3,11 +3,12 @@
 UV_RUN := uv run --locked
 
 .PHONY: help lock install migrate run lint format typecheck test test-unit test-live check \
-	synthetic-validate synthetic-manifest seed-dev reset-seed-dev seed-test reset-seed-test
+	synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test \
+	reset-seed-test
 
 help:
 	@echo "Targets: lock install migrate run lint format typecheck test test-unit test-live check"
-	@echo "Synthetic data: synthetic-validate synthetic-manifest seed-dev reset-seed-dev seed-test reset-seed-test"
+	@echo "Synthetic data: synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test reset-seed-test"
 	@echo "  reset-seed-* are destructive and need ALLOW_DEV_DATABASE_RESET / ALLOW_TEST_DATABASE_RESET=true"
 
 lock:
@@ -51,6 +52,9 @@ synthetic-validate:
 
 synthetic-manifest:
 	$(UV_RUN) python -m support_ops.synthetic manifest
+
+phase3-expectations:
+	$(UV_RUN) python -m support_ops.synthetic authorization-expectations
 
 seed-dev:
 	$(UV_RUN) python -m support_ops.synthetic seed --target development

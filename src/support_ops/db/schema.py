@@ -1,8 +1,8 @@
 """PostgreSQL persistence schema (SQLAlchemy 2.0 typed declarative mappings).
 
 ORM rows here map persistent state; they do not replace the Pydantic domain contracts, and
-nothing in this module authorizes or executes anything. Migration ``0002`` is the
-authoritative DDL; an integration test asserts this metadata and the migrated database do
+nothing in this module authorizes or executes anything. Migrations ``0002`` and ``0003`` are
+the authoritative DDL; an integration test asserts this metadata and the migrated database do
 not drift apart.
 
 Conventions:
@@ -67,8 +67,11 @@ from support_ops.domain.enums import (
     AuthorizationDecision,
     CaseStatus,
     Currency,
+    ExecutionFailureCode,
     OrderStatus,
     PaymentStatus,
+    ProviderDiagnostic,
+    ProviderOperation,
     ReplacementStatus,
     RequestReason,
     ReturnStatus,
@@ -332,10 +335,19 @@ class Case(_Timestamps, Base):
 
 
 _EXECUTION_STARTED = "('executing', 'succeeded', 'failed', 'unknown')"
+_FINGERPRINT_INACTIVE = "('denied', 'failed')"
+_IN_FLIGHT = "('executing', 'unknown')"
 
 
 class Action(_Timestamps, Base):
-    """A proposed/authorized consequential action. Lifecycle rules: ``state_machine``."""
+    """A proposed/authorized consequential action. Lifecycle rules: ``state_machine``.
+
+    Phase 3 (migration ``0003``) adds the authorized calculation (``currency``,
+    ``shipping_amount``, per-line ``action_items.amount``), the semantic fingerprint, the
+    provider operation identity/outcome, and reconciliation bookkeeping. Two partial unique
+    indexes are the database concurrency guards: one active action per semantic fingerprint,
+    and at most one executing/unknown action per order.
+    """
 
     __tablename__ = "actions"
     __table_args__ = (
@@ -343,7 +355,8 @@ class Action(_Timestamps, Base):
         _id_format("action_id", "ACT-"),
         CheckConstraint("amount IS NULL OR amount >= 0", name="amount_non_negative"),
         CheckConstraint(
-            "action_type <> 'refund' OR (amount IS NOT NULL AND amount > 0)",
+            "action_type <> 'refund' OR status IN ('proposed', 'denied') "
+            "OR (amount IS NOT NULL AND amount > 0)",
             name="refund_requires_positive_amount",
         ),
         CheckConstraint(f"idempotency_key ~ '{_SHA256_REGEX}'", name="idempotency_key_format"),
@@ -372,6 +385,54 @@ class Action(_Timestamps, Base):
             "(status IN ('succeeded', 'failed')) = (completed_at IS NOT NULL)",
             name="completed_at_matches_status",
         ),
+        CheckConstraint(
+            f"semantic_fingerprint ~ '{_SHA256_REGEX}'", name="semantic_fingerprint_format"
+        ),
+        CheckConstraint("(amount IS NULL) = (currency IS NULL)", name="currency_matches_amount"),
+        CheckConstraint(
+            "shipping_amount IS NULL OR (amount IS NOT NULL "
+            "AND shipping_amount >= 0 AND shipping_amount <= amount)",
+            name="shipping_amount_within_amount",
+        ),
+        CheckConstraint(
+            "(authorization_decision IS NULL) = (authorization_policy_version IS NULL)",
+            name="policy_version_matches_decision",
+        ),
+        _not_blank("authorization_policy_version"),
+        CheckConstraint(
+            "status NOT IN ('executing', 'unknown', 'succeeded') OR provider_operation IS NOT NULL",
+            name="provider_operation_matches_status",
+        ),
+        CheckConstraint(
+            "(status = 'succeeded') = (provider_reference IS NOT NULL)",
+            name="provider_reference_matches_status",
+        ),
+        _not_blank("provider_reference"),
+        CheckConstraint(
+            "status <> 'unknown' OR provider_diagnostic IS NOT NULL",
+            name="unknown_requires_provider_diagnostic",
+        ),
+        CheckConstraint(
+            "(status = 'failed') = (failure_code IS NOT NULL)",
+            name="failure_code_matches_status",
+        ),
+        _non_negative("reconciliation_attempts"),
+        CheckConstraint(
+            "(reconciliation_attempts = 0) = (last_reconciled_at IS NULL)",
+            name="last_reconciled_at_matches_attempts",
+        ),
+        Index(
+            "uq_actions_semantic_fingerprint_active",
+            "semantic_fingerprint",
+            unique=True,
+            postgresql_where=text(f"status NOT IN {_FINGERPRINT_INACTIVE}"),
+        ),
+        Index(
+            "uq_actions_order_id_in_flight",
+            "order_id",
+            unique=True,
+            postgresql_where=text(f"status IN {_IN_FLIGHT}"),
+        ),
     )
 
     action_id: Mapped[str] = mapped_column(_id(), primary_key=True)
@@ -389,6 +450,22 @@ class Action(_Timestamps, Base):
     decided_at: Mapped[datetime | None] = mapped_column(_tstz())
     execution_started_at: Mapped[datetime | None] = mapped_column(_tstz())
     completed_at: Mapped[datetime | None] = mapped_column(_tstz())
+    semantic_fingerprint: Mapped[str] = mapped_column(String(64))
+    currency: Mapped[Currency | None] = mapped_column(_enum(Currency, "currency", length=3))
+    shipping_amount: Mapped[Decimal | None] = mapped_column(_money())
+    authorization_policy_version: Mapped[str | None] = mapped_column(String(64))
+    provider_operation: Mapped[ProviderOperation | None] = mapped_column(
+        _enum(ProviderOperation, "provider_operation")
+    )
+    provider_reference: Mapped[str | None] = mapped_column(String(128))
+    provider_diagnostic: Mapped[ProviderDiagnostic | None] = mapped_column(
+        _enum(ProviderDiagnostic, "provider_diagnostic")
+    )
+    failure_code: Mapped[ExecutionFailureCode | None] = mapped_column(
+        _enum(ExecutionFailureCode, "failure_code")
+    )
+    reconciliation_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    last_reconciled_at: Mapped[datetime | None] = mapped_column(_tstz())
 
     items: Mapped[list["ActionItem"]] = relationship()
     policy_references: Mapped[list["ActionPolicyReference"]] = relationship()
@@ -396,6 +473,9 @@ class Action(_Timestamps, Base):
 
 
 class ActionItem(Base):
+    """One selected line of an action. ``amount`` is the authoritative calculated amount for
+    exactly ``quantity`` units of a money-moving action (NULL for returns/replacements)."""
+
     __tablename__ = "action_items"
     __table_args__ = (
         ForeignKeyConstraint(["action_id", "order_id"], ["actions.action_id", "actions.order_id"]),
@@ -403,12 +483,14 @@ class ActionItem(Base):
             ["order_id", "order_item_id"], ["order_items.order_id", "order_items.order_item_id"]
         ),
         _positive("quantity"),
+        CheckConstraint("amount IS NULL OR amount >= 0", name="amount_non_negative"),
     )
 
     action_id: Mapped[str] = mapped_column(_id(), primary_key=True)
     order_item_id: Mapped[str] = mapped_column(_id(), primary_key=True)
     order_id: Mapped[str] = mapped_column(_id())
     quantity: Mapped[int] = mapped_column(Integer)
+    amount: Mapped[Decimal | None] = mapped_column(_money())
 
 
 class ActionPolicyReference(Base):
@@ -616,7 +698,8 @@ class ReplacementItem(Base):
 
 
 class AuditLogEntry(Base):
-    """Append-only audit trail (by convention; Phase 3 writes it)."""
+    """Append-only audit trail. Migration ``0003`` adds a trigger that rejects row-level
+    ``UPDATE``/``DELETE`` (``TRUNCATE`` by a guarded reset remains possible)."""
 
     __tablename__ = "audit_log"
     __table_args__ = (

@@ -1,0 +1,677 @@
+{
+  "authorization_policy_version": "p3-auth-2026.11",
+  "automatic_refund_limit": "150.00",
+  "dataset_fingerprint": "3cecef171648bfb9c2bc4536f96d658ce318ee67fc531e19179d0cd268b3290f",
+  "dataset_version": "p2-v1",
+  "evaluated_at": "2026-11-01T12:00:00Z",
+  "expectations_version": "p3-v1",
+  "ruleset_version": "synthetic-p1-2026.11",
+  "scenarios": [
+    {
+      "amount": "49.00",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "amount-boundary-049",
+      "shipping_amount": "0.00",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "149.00",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "amount-boundary-149",
+      "shipping_amount": "0.00",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "150.00",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "amount-boundary-150",
+      "shipping_amount": "0.00",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "151.00",
+      "approval_required": true,
+      "authorization_outcome": "created",
+      "decision": "requires_approval",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "awaiting_approval",
+      "reason_codes": [
+        "amount_exceeds_automatic_limit"
+      ],
+      "scenario_id": "amount-boundary-151",
+      "shipping_amount": "0.00",
+      "status_after_approval": "authorized",
+      "status_after_rejection": "rejected"
+    },
+    {
+      "amount": "799.00",
+      "approval_required": true,
+      "authorization_outcome": "created",
+      "decision": "requires_approval",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "awaiting_approval",
+      "reason_codes": [
+        "amount_exceeds_automatic_limit"
+      ],
+      "scenario_id": "amount-boundary-799",
+      "shipping_amount": "0.00",
+      "status_after_approval": "authorized",
+      "status_after_rejection": "rejected"
+    },
+    {
+      "amount": "56.40",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "amount-only-adjustment-cap",
+      "shipping_amount": "0.00",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "cancel-cancelled-order",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "cancel-delivered-order",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "104.18",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "no_monetary_limit_applies"
+      ],
+      "scenario_id": "cancel-placed-order",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "cancel-shipped-order",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "38.87",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "change-of-mind-day-030-refund",
+      "shipping_amount": "0.00",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "change-of-mind-day-031-refund",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "change-of-mind-day-090-return",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "refused_unpersisted",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": null,
+      "reason_codes": [
+        "order_not_found_or_not_owned"
+      ],
+      "scenario_id": "cross-customer-ownership",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "104.18",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "damaged-day-008-refund",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "60.45",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "damaged-day-030-refund",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "damaged-day-031-refund",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "104.18",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "duplicate-refund-request-base",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "fully-refunded-item",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "80.45",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "multi-item-one-line-partial",
+      "shipping_amount": "0.00",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "nonreturnable-change-of-mind-return",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "37.22",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "nonreturnable-damaged-exception-refund",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "31.46",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "partial-quantity-prior-refund",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "refund-cancelled-order",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "refund-shipped-not-delivered",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 0,
+        "replacement_rows": 1,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "no_monetary_limit_applies"
+      ],
+      "scenario_id": "replacement-in-stock",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "replacement-out-of-stock",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "deny",
+      "fake_provider_success": null,
+      "initial_action_status": "denied",
+      "reason_codes": [
+        "policy_ineligible"
+      ],
+      "scenario_id": "replacement-requires-damage",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": null,
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 0,
+        "replacement_rows": 0,
+        "return_rows": 1
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "no_monetary_limit_applies"
+      ],
+      "scenario_id": "returnable-change-of-mind-return",
+      "shipping_amount": null,
+      "status_after_approval": null,
+      "status_after_rejection": null
+    },
+    {
+      "amount": "104.18",
+      "approval_required": false,
+      "authorization_outcome": "created",
+      "decision": "allow",
+      "fake_provider_success": {
+        "action_status": "succeeded",
+        "provider_execute_calls": 1,
+        "refund_ledger_rows": 1,
+        "replacement_rows": 0,
+        "return_rows": 0
+      },
+      "initial_action_status": "authorized",
+      "reason_codes": [
+        "within_automatic_limit"
+      ],
+      "scenario_id": "timeout-after-commit-base",
+      "shipping_amount": "6.99",
+      "status_after_approval": null,
+      "status_after_rejection": null
+    }
+  ],
+  "schema_version": 1,
+  "sequences": [
+    {
+      "scenario_id": "duplicate-refund-request-base",
+      "sequence_id": "duplicate-refund-request",
+      "steps": [
+        {
+          "expect_action_status": "authorized",
+          "expect_outcome": "created",
+          "expect_provider_execute_calls": 0,
+          "expect_refund_ledger_rows": 0,
+          "provider_mode": null,
+          "step": "authorize",
+          "use_reserved_case": true
+        },
+        {
+          "expect_action_status": "authorized",
+          "expect_outcome": "duplicate_existing",
+          "expect_provider_execute_calls": 0,
+          "expect_refund_ledger_rows": 0,
+          "provider_mode": null,
+          "step": "authorize",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "succeeded",
+          "expect_outcome": "succeeded",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 1,
+          "provider_mode": "success",
+          "step": "execute",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "succeeded",
+          "expect_outcome": "duplicate_existing",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 1,
+          "provider_mode": null,
+          "step": "authorize",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "succeeded",
+          "expect_outcome": "not_executable",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 1,
+          "provider_mode": null,
+          "step": "execute",
+          "use_reserved_case": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "timeout-after-commit-base",
+      "sequence_id": "timeout-after-commit",
+      "steps": [
+        {
+          "expect_action_status": "authorized",
+          "expect_outcome": "created",
+          "expect_provider_execute_calls": 0,
+          "expect_refund_ledger_rows": 0,
+          "provider_mode": null,
+          "step": "authorize",
+          "use_reserved_case": true
+        },
+        {
+          "expect_action_status": "unknown",
+          "expect_outcome": "unknown",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 0,
+          "provider_mode": "timeout_after_commit",
+          "step": "execute",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "unknown",
+          "expect_outcome": "not_executable",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 0,
+          "provider_mode": null,
+          "step": "execute",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "unknown",
+          "expect_outcome": "duplicate_existing",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 0,
+          "provider_mode": null,
+          "step": "authorize",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "succeeded",
+          "expect_outcome": "resolved_succeeded",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 1,
+          "provider_mode": null,
+          "step": "reconcile",
+          "use_reserved_case": false
+        },
+        {
+          "expect_action_status": "succeeded",
+          "expect_outcome": "not_applicable",
+          "expect_provider_execute_calls": 1,
+          "expect_refund_ledger_rows": 1,
+          "provider_mode": null,
+          "step": "reconcile",
+          "use_reserved_case": false
+        }
+      ]
+    }
+  ]
+}

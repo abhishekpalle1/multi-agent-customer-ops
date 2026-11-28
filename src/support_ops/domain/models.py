@@ -43,6 +43,10 @@ CustomerId = Annotated[
 OrderId = Annotated[str, StringConstraints(max_length=MAX_ID_LENGTH, pattern=r"^ORD-" + _SUFFIX)]
 CaseId = Annotated[str, StringConstraints(max_length=MAX_ID_LENGTH, pattern=r"^CASE-" + _SUFFIX)]
 ActionId = Annotated[str, StringConstraints(max_length=MAX_ID_LENGTH, pattern=r"^ACT-" + _SUFFIX)]
+ApprovalId = Annotated[str, StringConstraints(max_length=MAX_ID_LENGTH, pattern=r"^APR-" + _SUFFIX)]
+SupervisorId = Annotated[
+    str, StringConstraints(max_length=MAX_ID_LENGTH, pattern=r"^SUP-" + _SUFFIX)
+]
 OrderItemId = EntityId
 ProductId = EntityId
 PolicyRuleId = Annotated[
@@ -76,18 +80,26 @@ class DomainModel(BaseModel):
 
 class AuthContext(DomainModel):
     """Trusted identity of the caller, built by the API layer from the authenticated
-    session. Never populated from a request body or an LLM. ``permissions`` (architecture
-    section 6.1) is deferred until Phase 3 defines its vocabulary."""
+    session. Never populated from a request body or an LLM. A customer carries exactly a
+    ``customer_id``; a supervisor carries exactly a ``supervisor_id``. ``permissions``
+    (architecture section 6.1) stays deferred: Phase 3 authorizes by role only."""
 
     role: Role
     customer_id: CustomerId | None = None
+    supervisor_id: SupervisorId | None = None
 
     @model_validator(mode="after")
     def _role_matches_identity(self) -> Self:
-        if self.role is Role.CUSTOMER and self.customer_id is None:
-            raise ValueError("A customer AuthContext requires customer_id.")
-        if self.role is Role.SUPERVISOR and self.customer_id is not None:
-            raise ValueError("A supervisor AuthContext must not carry a customer_id.")
+        if self.role is Role.CUSTOMER:
+            if self.customer_id is None:
+                raise ValueError("A customer AuthContext requires customer_id.")
+            if self.supervisor_id is not None:
+                raise ValueError("A customer AuthContext must not carry a supervisor_id.")
+        if self.role is Role.SUPERVISOR:
+            if self.customer_id is not None:
+                raise ValueError("A supervisor AuthContext must not carry a customer_id.")
+            if self.supervisor_id is None:
+                raise ValueError("A supervisor AuthContext requires supervisor_id.")
         return self
 
 
