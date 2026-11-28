@@ -29,6 +29,7 @@ class ToolErrorCode(StrEnum):
     NOT_FOUND = "not_found"
     BUSINESS_RULE_VIOLATION = "business_rule_violation"
     UNAVAILABLE = "unavailable"
+    CALL_NOT_PERMITTED = "call_not_permitted"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -40,6 +41,9 @@ _ERROR_MESSAGES = {
     ToolErrorCode.NOT_FOUND: "Requested resource was not found.",
     ToolErrorCode.BUSINESS_RULE_VIOLATION: "The request violates business rules.",
     ToolErrorCode.UNAVAILABLE: "A required backend dependency is temporarily unavailable.",
+    ToolErrorCode.CALL_NOT_PERMITTED: (
+        "This tool call is not permitted at this point of the operation."
+    ),
     ToolErrorCode.INTERNAL_ERROR: "An internal tool error occurred.",
 }
 

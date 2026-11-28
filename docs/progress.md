@@ -421,3 +421,33 @@ tools and one async `ToolRegistry.invoke` path.
   - `tests/integration/policy_world.py`
   - Updated `tests/integration/rag/conftest.py` to use the helper with unchanged behavior.
 - No migration was added; `pyproject.toml` and `uv.lock` were not changed.
+
+## Phase 6: Multi-agent orchestration — COMPLETE
+Branch `feature/p6-multi-agent`. Implemented five-agent orchestration on top of the
+existing Phase 5 tool boundary with deterministic enforcement and stage-level run records.
+
+- Built:
+  - `src/support_ops/agents/`: `contracts.py`, `instructions.py`, `definitions.py`,
+    `decisions.py`, `run_scope.py`, `tool_adapter.py`, `runtime.py`, `sdk_runtime.py`,
+    `rendering.py`, `orchestrator.py`.
+  - Phase 5 additive guard support:
+    - `src/support_ops/tools/context.py` (`ToolInvocationGuard`, optional guard on context)
+    - `src/support_ops/tools/recorder.py` (`DENIED_BY_RUN_GUARD`, `guard_reason`)
+    - `src/support_ops/tools/errors.py` (`CALL_NOT_PERMITTED`)
+    - `src/support_ops/tools/registry.py` guard enforcement between parse and handler.
+  - Shared scripted runtime helper: `tests/scripted_agent_runtime.py`, plus top-level
+    `tests/conftest.py` import marker.
+  - Agent unit/integration coverage in `tests/unit/agents/` and
+    `tests/integration/agents/`; moved shared integration world setup to
+    `tests/integration/tool_world.py` and reused it from both conftests.
+
+- Decisions:
+  - Agents continue to reason only; deterministic orchestration remains authoritative.
+  - Stage tool budgets and run budget are enforced before tool execution.
+  - Action and escalation outcomes are sourced from captured deterministic tool outputs.
+
+- Known gaps:
+  - Live-provider Phase 6 tests remain opt-in (`live_llm`) and are not run in PR CI.
+
+- Verified versions:
+  - OpenAI Agents SDK `0.24.0`, OpenAI client `3.51.0`, Python 3.12 line.

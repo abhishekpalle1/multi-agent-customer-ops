@@ -123,7 +123,7 @@ Provider risk is validated early rather than discovered after the agents are bui
 | Stage | Phase | Coverage |
 |---|---|---|
 | Smoke test | Phase 0 | Basic generation, one Pydantic structured output, one function-tool call through `Runner`, one embedding call with `EMBEDDING_MODEL` |
-| Full provider-contract suite | Phase 6a | System instructions, structured output, single and multiple tool calls, tool-result continuation, error handling, streaming if enabled |
+| Full provider-contract suite | Phase 6 | System instructions, structured output, single and multiple tool calls, tool-result continuation, error handling, streaming if enabled |
 
 Both suites are marked `@pytest.mark.live_llm`, are skipped when `GEMINI_API_KEY` is absent, and are excluded from the default PR CI run. Record the verified model IDs and package versions in `docs/progress.md`.
 
@@ -585,8 +585,10 @@ Action Agent communicates outcome (case lifecycle updated by deterministic servi
 | `GET /approvals/{approval_id}` | Supervisor | Proposal, authoritative facts, amount, triggered rule IDs | Phase 3 |
 | `POST /approvals/{approval_id}/approve` | Supervisor | Approve the stored `action_id` | Phase 3 |
 | `POST /approvals/{approval_id}/reject` | Supervisor | Reject with reason; no side effect | Phase 3 |
-| `POST /chat` | Customer | Run Triage → orchestrator → agents for one message | Phase 6b |
-| `GET /cases/{case_id}` | Customer / support | Case status and verified action outcomes | Phase 6c |
+| `POST /chat` | Customer | Run Triage → orchestrator → agents for one message | Deferred to Phase 10 |
+| `GET /cases/{case_id}` | Customer / support | Case status and verified action outcomes | Deferred to Phase 10 |
+
+`POST /chat` and `GET /cases/{case_id}` are deferred to Phase 10 pending real customer authentication: the API customer-auth dependency currently fails closed. Phase 6 exposes the multi-agent orchestrator as an in-process library entry point that receives a trusted `AuthContext`.
 
 Rules:
 
@@ -707,7 +709,7 @@ Every one of the 9 tools has exactly one `ToolSpec`; the registry is the single 
 
 ### 7.5 Tool-call recorder
 
-`tools/recorder.py` is built with the registry in Phase 5 because every later layer depends on it: tracing (Phase 6/7) and the eval harness `RunRecord` (Phase 6b/8).
+`tools/recorder.py` is built with the registry in Phase 5 because every later layer depends on it: Phase 6 orchestration trajectories, the eval harness `RunRecord` (Phase 7), and tracing (Phase 8).
 
 Every tool invocation records:
 
@@ -874,7 +876,7 @@ multi-agent-customer-ops/
 │   ├── unit/
 │   └── integration/
 │       ├── test_gemini_smoke.py        # Phase 0, live_llm
-│       └── test_provider_contract.py   # Phase 6a, live_llm
+│       └── test_provider_contract.py   # Phase 6, live_llm
 ├── evals/
 │   ├── datasets/
 │   │   ├── development/
@@ -1004,7 +1006,7 @@ Required scenarios:
 Marked `@pytest.mark.live_llm`; skipped without `GEMINI_API_KEY`; excluded from PR CI by default.
 
 - Phase 0: `test_gemini_smoke.py` (Section 3.1).
-- Phase 6a: `test_provider_contract.py` (Section 3.1).
+- Phase 6: `test_provider_contract.py` (Section 3.1), plus a small multi-agent smoke suite (Triage structured output, Policy Agent cited evidence, one non-mutating informational flow). No live refunds or other external mutations.
 
 ---
 
@@ -1019,10 +1021,10 @@ Evals are introduced incrementally instead of all at once:
 
 | Stage | Phase | Scope |
 |---|---|---|
-| Starter evals | 6b | ~20 L1 routing + L2 tool-selection cases against a minimal harness; used while tuning Triage/Order/Policy prompts |
-| Full offline evals | 8 | L3-L5 + Safety, full datasets, development/held-out split, reports |
-| CI gates | 9 | Deterministic gates block PRs; judge reports only |
-| Calibrated judge | 11 | Judge gates become blocking after calibration |
+| Eval-ready trajectories | 6 | No harness; orchestration preserves typed agent outputs, `ToolCallRecord`s, trace IDs, stage records, and terminal outcomes so Phase 7 can compare expected and actual behavior |
+| Offline evaluation harness | 7 | Versioned behavioral dataset; routing, tool-selection, critical-argument, grounding/citation, trajectory/safety, and end-to-end golden evals; deterministic reports and baselines; live Gemini runs may be manual; not yet PR gates |
+| CI gates | 9 | Deterministic Phase 7 metrics promoted to blocking PR gates; required CI stays deterministic and secret-free; judge reports only |
+| Online / live evaluation and calibrated judge | 11 | Scheduled/manual real-Gemini regression, replay, drift/trend monitoring; judge gates become blocking after calibration |
 
 ---
 
@@ -1165,7 +1167,7 @@ evals/datasets/
 └── rag/
 ```
 
-Start with ~160 behavioral cases plus ~30 RAG cases and grow toward 150-300 carefully reviewed behavioral scenarios. The first ~20 L1/L2 cases are written in Phase 6b, before or alongside the Triage prompt.
+Start with ~160 behavioral cases plus ~30 RAG cases and grow toward 150-300 carefully reviewed behavioral scenarios. The dataset is built in Phase 7, starting from Phase 6 run trajectories and the existing golden scenarios.
 
 ---
 
@@ -1189,7 +1191,7 @@ PR report + PASS/FAIL
 
 Keep real orchestration, tools, authorization, execution, policy engine, state machine, and PostgreSQL behavior. Mock only external provider boundaries. Use deterministic evaluators whenever possible and a calibrated LLM judge only for free-form response quality.
 
-A minimal harness (load case → seed world state → run → capture `RunRecord` → L1/L2 checks) is built in Phase 6b and extended, not rewritten, in Phase 8.
+A minimal harness (load case → seed world state → run → capture `RunRecord` → L1/L2 checks) is built first in Phase 7 and extended within Phase 7 to L3-L5 + Safety; later phases reuse it (Phase 9 gates, Phase 11 live regression) rather than rewriting it.
 
 ---
 
@@ -1352,14 +1354,22 @@ Implement phases on separate feature branches. Do not ask a coding agent to buil
 | 3 | `feature/p3-actions` | `ActionAuthorizationService`, `ApprovalService`, **approval API endpoints**, `ActionExecutionService`, provider simulation, idempotency, reconciliation | All non-agent integration scenarios in Section 11.2 pass, including approval endpoints |
 | 4 | `feature/p4-rag` | Policy chunking, embeddings, hybrid retrieval, RAG benchmark | `policy_retrieval_recall_at_5 >= 0.95` on the RAG set |
 | 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, the 9-tool LLM-facing catalog (Section 7.2) | Tool permission unit tests pass for all 9 tools; trusted args injected and recorded separately; every tool has a `ToolSpec` with allowed agents, side-effect class, auth/approval requirements, and critical args; tool-call records capture agent, tool, LLM-supplied args, injected args, permission decision, result/error, and sequence/timing |
-| 6 | `feature/p6-agents` | `AgentRuntime` + Gemini adapter + provider-contract suite; Triage, orchestrator, five agents using the Phase 5 9-tool catalog; **`POST /chat`**, `GET /cases/{id}`; **basic tracing**; **minimal harness + ~20 L1/L2 cases** | Damaged-refund flow works end to end with stubbed and real LLM; starter evals run |
-| 7 | `feature/p7-tracing` | Phoenix + OpenTelemetry/OpenInference export, full span tree, version metadata | One run shows the complete span tree in Phoenix with all Section 17 metadata |
-| 8 | `feature/p8-evals` | Full L1-L5 + Safety evaluators, datasets, dev/held-out split, reports | `pytest evals/` produces a per-layer report |
-| 9 | `feature/p9-ci-gates` | `gates.yaml`, GitHub Actions eval gates + baseline; **deterministic gates block, judge gates report only** | A deliberately weakened prompt is blocked by CI |
-| 10 | `feature/p10-ui` | Streamlit customer chat, approval UI (client of Phase 3 API), support/eval dashboards | All UI actions go through the API; no direct DB/provider calls |
-| 11 | `feature/p11-online` | Judge calibration, judge gates become blocking, online evals, replay, online-to-regression loop | Judge agreement measured and recorded; a replayed failure becomes a regression case |
+| 6 | `feature/p6-multi-agent` | **Multi-Agent Orchestration:** `AgentRuntime` + OpenAI Agents SDK/Gemini runtime; exactly five agents using the Phase 5 9-tool catalog through `ToolRegistry`; deterministic Python orchestrator; typed agent outputs; small `live_llm` provider-contract/smoke suite; preserved `ToolCallRecord`s, trace IDs, stage records, and terminal outcomes | Damaged-refund, approval, denial, failure, UNKNOWN, informational, clarification, and escalation flows pass end to end with a scripted agent runtime against PostgreSQL; live smoke covers only non-mutating flows |
+| 7 | `feature/p7-offline-evals` | **Offline Evaluation Harness:** versioned behavioral dataset; routing, tool-selection, critical-argument, grounding/citation, trajectory/safety, and end-to-end golden evals; deterministic reports and baselines; live Gemini baseline runs may be manual | `pytest evals/` produces a deterministic per-layer report and baseline; not yet a PR gate |
+| 8 | `feature/p8-tracing` | **Observability and Tracing:** OpenTelemetry/OpenInference + Phoenix, trace hierarchy, trace-ID propagation, latency/token/tool/authorization/execution/error metadata, sensitive-data filtering | One run shows the complete span tree in Phoenix with all Section 17 metadata |
+| 9 | `feature/p9-ci-gates` | **CI Quality Gates:** promote deterministic Phase 7 metrics into required PR gates via `gates.yaml` + baseline; required CI stays deterministic and secret-free; live provider regression stays separate; judge gates report only | A deliberately weakened prompt is blocked by CI |
+| 10 | `feature/p10-demo-ui` | **Demo / UI and Portfolio Polish:** real customer authentication, `POST /chat`, `GET /cases/{id}`, one focused UI (customer chat + approval client of the Phase 3 API), README and diagrams | All UI actions go through the API; no direct DB/provider calls |
+| 11 | `feature/p11-online-evals` | **Online / Live Evaluation:** scheduled/manual real-Gemini regression, replay, drift and trend monitoring with provider failures kept distinguishable; judge calibration, after which judge gates become blocking; online-to-regression loop | Judge agreement measured and recorded; a replayed failure becomes a regression case |
 
-Phases 0-9 form the core portfolio project. Phases 10-11 are polish.
+Progression: **Build → Measure → Understand/Debug → Enforce → Demonstrate → Monitor** (Phases 6 → 7 → 8 → 9 → 10 → 11). Phases 0-9 form the core portfolio project. Phases 10-11 are demonstration and monitoring.
+
+Approved Phase 6 scope decisions:
+
+- `POST /chat` and `GET /cases/{id}` are deferred to Phase 10 pending real customer authentication.
+- The formal eval harness and behavioral dataset are deferred to Phase 7.
+- Tracing (OpenTelemetry/Phoenix) is deferred to Phase 8.
+- Promotion of AI-quality metrics to CI gates is deferred to Phase 9.
+- A small `live_llm` provider-contract/smoke suite remains in Phase 6; it performs no live refunds or external mutations, and a manual live damaged-refund baseline moves to Phase 7.
 
 ### 22.2 Sub-steps for large phases
 
@@ -1369,13 +1379,10 @@ Run each sub-step in its own Copilot Agent session and its own PR into the phase
 |---|---|
 | 3a | `ActionAuthorizationService`, `ApprovalService`, approval API endpoints |
 | 3b | `ActionExecutionService`, provider simulation and fault injection, idempotency, reconciliation |
-| 6a | `AgentRuntime`, `openai_sdk_runtime.py`, provider-contract suite, basic tracing setup |
-| 6b | Triage, orchestrator, Order and Policy agents, `POST /chat`, minimal harness, ~20 L1/L2 cases |
-| 6c | Resolution and Action agents, `GET /cases/{id}`, end-to-end refund/return/approval flows |
-| 8a | Harness extension, `RunRecord` finalization, L3-L4 evaluators |
-| 8b | L5 + Safety evaluators, full datasets, dev/held-out split, reports |
+| 7a | Minimal harness, `RunRecord` finalization, L1-L2 routing and tool-selection evaluators, starter behavioral cases |
+| 7b | L3-L5 + Safety evaluators, full datasets, dev/held-out split, reports and baselines |
 
-Total: 12 phases, about 16 Copilot Agent sessions.
+Phase 6 is implemented as a single plan-reviewed session. Total: 12 phases, about 14 Copilot Agent sessions.
 
 Optional: if an earlier demo is preferred, build a thin tracking slice (Triage → Order Agent → `get_order`) right after Phase 2, then continue with Phase 3.
 
