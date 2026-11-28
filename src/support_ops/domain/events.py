@@ -21,6 +21,7 @@ class AuditEventType(StrEnum):
     AUTHORIZATION_REFUSED = "authorization.refused"
     AUTHORIZATION_DUPLICATE_RETURNED = "authorization.duplicate_returned"
     CASE_OPENED = "case.opened"
+    CASE_ESCALATED = "case.escalated"
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_APPROVED = "approval.approved"
     APPROVAL_REJECTED = "approval.rejected"

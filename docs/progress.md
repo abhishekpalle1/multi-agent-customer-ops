@@ -392,3 +392,32 @@ Documentation-only change to `docs/architecture.md` (Sections 1, 4.1-4.5, 6.3-6.
 - `get_order` consolidates `get_order_details`, `get_tracking_status`, `get_payment_status`, and `get_return_status`.
 - Removed from LLM-facing scope: `search_product_manual` (no product-manual corpus exists), `create_return_label` (done by deterministic return execution), `update_case` (deterministic service/orchestration responsibility).
 - Backend capabilities are unchanged; only the LLM-facing surface shrinks. `ToolSpec` registry, permission wrapper, and `ToolCallRecord` recorder remain required Phase 5 deliverables, and eval requirements for the retained tools are not reduced.
+
+## Phase 5: Governed 9-tool boundary — COMPLETE
+Branch `feature/p5-tools`. Implemented the governed LLM-facing tool boundary with exactly 9
+tools and one async `ToolRegistry.invoke` path.
+
+- Added `src/support_ops/tools/` infrastructure:
+  - `spec.py` (`ToolSpec`, enums, forbidden-input scan, invariants)
+  - `context.py` (`ToolExecutionContext`, `ToolServices`, `PolicyEvidenceSource`)
+  - `errors.py` (`ToolErrorCode`, safe `ToolError`, exception mapping)
+  - `results.py` (`ToolResult`)
+  - `recorder.py` (`ToolCallRecord`, `ToolRecorder`, `InMemoryToolRecorder`)
+  - `registry.py` (allowlist/auth/input/output enforcement + single-record guarantee)
+  - `catalog.py` (all 9 specs, handlers, and service-container builder)
+  - `contracts.py` (strict input/output contracts)
+- Added deterministic service/repository adapters used by tools:
+  - `src/support_ops/services/{order_read_service.py,refund_preview_service.py,action_status_service.py,case_service.py}`
+  - `src/support_ops/domain/refund_preview.py`
+  - `src/support_ops/db/repositories/orders.py`
+  - Repository updates: `facts.py`, `cases.py`, `approvals.py`
+  - Event/enum/lock/error updates: `domain/events.py`, `domain/enums.py`,
+    `db/locks.py`, `services/errors.py`
+- Added Phase 5 tool tests:
+  - `tests/unit/tools/test_catalog_and_registry.py`
+  - `tests/unit/tools/test_refund_preview.py`
+  - `tests/integration/tools/{conftest.py,test_tools_integration.py}`
+- Extracted shared policy-corpus fixture helper:
+  - `tests/integration/policy_world.py`
+  - Updated `tests/integration/rag/conftest.py` to use the helper with unchanged behavior.
+- No migration was added; `pyproject.toml` and `uv.lock` were not changed.

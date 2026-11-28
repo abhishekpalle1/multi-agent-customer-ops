@@ -108,6 +108,20 @@ class CaseStatus(StrEnum):
     RESOLVED = "resolved"
 
 
+class EscalationReasonCode(StrEnum):
+    CUSTOMER_REQUESTED_HUMAN = "customer_requested_human"
+    POLICY_UNCLEAR = "policy_unclear"
+    UNSUPPORTED_REQUEST = "unsupported_request"
+    ACTION_FAILED = "action_failed"
+    ACTION_OUTCOME_UNKNOWN = "action_outcome_unknown"
+    REPEATED_TOOL_FAILURE = "repeated_tool_failure"
+
+
+class EscalationOutcome(StrEnum):
+    ESCALATED = "escalated"
+    ALREADY_ESCALATED = "already_escalated"
+
+
 class RequestReason(StrEnum):
     """Customer-stated reason for a refund, return, replacement, or cancellation."""
 

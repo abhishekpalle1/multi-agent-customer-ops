@@ -665,7 +665,9 @@ Input identifies the order/items; deterministic code calculates price + refundab
 
 #### `propose_action`
 
-Persists the recommendation as `PROPOSED`. It does not create an authorized or executable transaction.
+Returns the deterministic `ActionAuthorizationService` result (`ALLOW`, `DENY`, or
+`REQUIRES_APPROVAL`) for the proposed action and persists the resulting state. It never
+executes side effects.
 
 #### `execute_action`
 
@@ -711,7 +713,7 @@ Every tool invocation records:
 
 ```text
 ToolCallRecord
-- run_id, case_id
+- trace_id, case_id
 - agent_name
 - tool_name, side_effect class
 - llm_supplied_args
@@ -840,14 +842,13 @@ multi-agent-customer-ops/
 │   │   ├── session.py
 │   │   └── repositories/
 │   ├── services/
-│   │   ├── order_service.py
-│   │   ├── shipping_service.py
-│   │   ├── payment_service.py
-│   │   ├── inventory_service.py
 │   │   ├── case_service.py
 │   │   ├── approval_service.py
 │   │   ├── action_authorization_service.py
 │   │   └── action_execution_service.py
+│   │   ├── action_status_service.py
+│   │   ├── order_read_service.py
+│   │   └── refund_preview_service.py
 │   ├── rag/
 │   ├── tools/
 │   │   ├── registry.py
