@@ -10,7 +10,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE_0_REVISION = "0001_enable_pgvector"
 PHASE_1_REVISION = "0002_create_domain_schema"
 PHASE_3_REVISION = "0003_action_execution_controls"
-HEAD_REVISION = PHASE_3_REVISION
+PHASE_4_REVISION = "0004_policy_retrieval"
+HEAD_REVISION = PHASE_4_REVISION
+
+_POLICY_CORPUS_COUNTS = {
+    "policy_docs": "SELECT count(*) FROM policy_docs",
+    "policy_chunks": "SELECT count(*) FROM policy_chunks",
+    "policy_chunk_embeddings": "SELECT count(*) FROM policy_chunk_embeddings",
+}
+
+
+def policy_corpus_row_count(engine: Engine) -> int:
+    """Rows in the policy-corpus tables that exist. Migration ``0004`` refuses to downgrade
+    while any exist, so destructive migration tests skip instead of deleting them."""
+    total = 0
+    with engine.connect() as connection:
+        for table, statement in _POLICY_CORPUS_COUNTS.items():
+            if connection.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar():
+                total += int(connection.execute(text(statement)).scalar_one())
+    return total
 
 
 def alembic_config(connection: Connection | None = None) -> Config:

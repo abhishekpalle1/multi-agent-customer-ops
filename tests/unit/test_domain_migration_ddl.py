@@ -1,10 +1,11 @@
-"""Offline checks that migrations 0002 and 0003 match the ORM schema (no database needed).
+"""Offline checks that migrations 0002-0004 match the ORM schema (no database needed).
 
 The migrations are hand-written with frozen enum values, so these tests compare their
 rendered PostgreSQL DDL with DDL compiled from ``support_ops.db.schema`` column by column and
-constraint by constraint: ``0002`` against the ORM minus the Phase 3 additions, and ``0003``
-against exactly those additions. The integration suite repeats the comparison against a real
-database with Alembic's ``compare_metadata``.
+constraint by constraint: ``0002`` against the ORM minus the Phase 3 and Phase 4 additions,
+``0003`` against exactly the Phase 3 additions, and ``0004`` against exactly the Phase 4
+additions. The integration suite repeats the comparison against a real database with
+Alembic's ``compare_metadata``.
 """
 
 import io
@@ -25,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE_0 = "0001_enable_pgvector"
 PHASE_1 = "0002_create_domain_schema"
 PHASE_3 = "0003_action_execution_controls"
+PHASE_4 = "0004_policy_retrieval"
 CORE_TABLES = {
     "customers", "products", "orders", "order_items", "shipments", "payments", "refunds",
     "returns", "replacements", "inventory", "cases", "actions", "approvals", "audit_log",
@@ -58,6 +60,36 @@ PHASE_3_ACTION_ITEM_PARTS = {
     "amount NUMERIC(12, 2)",
     "CONSTRAINT ck_action_items_amount_non_negative CHECK (amount IS NULL OR amount >= 0)",
 }
+
+PHASE_4_TABLES = {"policy_chunk_embeddings"}
+PHASE_4_COLUMNS = {
+    "policy_docs": {"ruleset_version", "synthetic"},
+    "policy_chunks": {"family_id", "chunk_kind", "section_part", "search_vector"},
+}
+PHASE_4_CONSTRAINTS = {
+    "policy_docs": {"ck_policy_docs_ruleset_version_not_blank"},
+    "policy_chunks": {
+        "ck_policy_chunks_chunk_kind",
+        "ck_policy_chunks_family_id_format",
+        "ck_policy_chunks_section_id_format",
+        "ck_policy_chunks_kind_matches_section",
+        "ck_policy_chunks_section_in_family",
+        "ck_policy_chunks_section_part_non_negative",
+        "uq_policy_chunks_policy_doc_id_section_id_section_part",
+    },
+}
+PHASE_4_INDEXES = {
+    "ix_policy_docs_policy_key_effective_from",
+    "ix_policy_chunks_search_vector",
+    "ix_policy_chunk_embeddings_embedding_model_embedding_dimension",
+}
+PHASE_4_TRIGGERS = {
+    "policy_docs": "trg_policy_docs_immutable",
+    "policy_chunks": "trg_policy_chunks_immutable",
+    "policy_chunk_embeddings": "trg_policy_chunk_embeddings_immutable",
+}
+NULLABLE_SECTION_ID = "section_id VARCHAR(64)"
+PHASE_1_SECTION_ID = "section_id VARCHAR(64) NOT NULL"
 
 _CREATE_TABLE = re.compile(r"CREATE TABLE (\w+) \((.*?)\n\)", re.DOTALL)
 _CREATE_INDEX = re.compile(r"CREATE (?:UNIQUE )?INDEX \w+ ON .*")
@@ -99,6 +131,19 @@ def _is_phase_3_action_part(part: str) -> bool:
     )
 
 
+def _is_phase_4_part(table: str, part: str) -> bool:
+    if part.startswith("CONSTRAINT "):
+        return part.split(" ", 2)[1] in PHASE_4_CONSTRAINTS.get(table, set())
+    return part.split(" ", 1)[0] in PHASE_4_COLUMNS.get(table, set())
+
+
+def _phase_4_parts(orm_tables: dict[str, set[str]]) -> dict[str, set[str]]:
+    return {
+        table: {p for p in orm_tables[table] if _is_phase_4_part(table, p)}
+        for table in PHASE_4_COLUMNS
+    }
+
+
 @pytest.fixture(scope="module")
 def upgrade_sql() -> str:
     return _offline_sql("upgrade", f"{PHASE_0}:{PHASE_1}")
@@ -119,10 +164,20 @@ def phase_3_downgrade_sql() -> str:
     return _offline_sql("downgrade", f"{PHASE_3}:{PHASE_1}")
 
 
+@pytest.fixture(scope="module")
+def phase_4_upgrade_sql() -> str:
+    return _offline_sql("upgrade", f"{PHASE_3}:{PHASE_4}")
+
+
+@pytest.fixture(scope="module")
+def phase_4_downgrade_sql() -> str:
+    return _offline_sql("downgrade", f"{PHASE_4}:{PHASE_3}")
+
+
 def test_schema_defines_the_architecture_tables_plus_item_children() -> None:
     configure_mappers()
 
-    assert set(Base.metadata.tables) == CORE_TABLES | CHILD_TABLES
+    assert set(Base.metadata.tables) == CORE_TABLES | CHILD_TABLES | PHASE_4_TABLES
 
 
 def test_migration_ddl_matches_orm_metadata(upgrade_sql: str) -> None:
@@ -131,7 +186,16 @@ def test_migration_ddl_matches_orm_metadata(upgrade_sql: str) -> None:
     actions = {p for p in actions if not p.startswith(REFUND_CHECK)} | {PHASE_1_REFUND_CHECK}
     expected_tables["actions"] = actions
     expected_tables["action_items"] -= PHASE_3_ACTION_ITEM_PARTS
-    expected_indexes = {ddl for name, ddl in orm_indexes.items() if name not in PHASE_3_INDEXES}
+    for table, parts in _phase_4_parts(expected_tables).items():
+        expected_tables[table] -= parts
+    expected_tables["policy_chunks"] = (
+        expected_tables["policy_chunks"] - {NULLABLE_SECTION_ID}
+    ) | {PHASE_1_SECTION_ID}
+    for table in PHASE_4_TABLES:
+        del expected_tables[table]
+    expected_indexes = {
+        ddl for name, ddl in orm_indexes.items() if name not in PHASE_3_INDEXES | PHASE_4_INDEXES
+    }
 
     actual_tables = _table_parts(upgrade_sql)
 
@@ -240,3 +304,75 @@ def test_downgrade_drops_everything_in_reverse_and_keeps_the_vector_extension(
         trigger = f"DROP TRIGGER IF EXISTS trg_{table}_append_only ON {table}"
         assert downgrade_sql.index(trigger) < first_drop_table
     assert f"version_num='{PHASE_0}'" in downgrade_sql
+
+
+def test_phase_4_migration_adds_exactly_the_orm_phase_4_changes(phase_4_upgrade_sql: str) -> None:
+    orm_tables, orm_indexes = _orm_ddl()
+    added = 0
+    for table, parts in _phase_4_parts(orm_tables).items():
+        found = {p.split(" ", 2)[1] for p in parts if p.startswith("CONSTRAINT ")}
+        assert found == PHASE_4_CONSTRAINTS[table]
+        assert {p.split(" ", 1)[0] for p in parts if not p.startswith("CONSTRAINT ")} == (
+            PHASE_4_COLUMNS[table]
+        )
+        for part in parts:
+            verb = "ADD" if part.startswith("CONSTRAINT") else "ADD COLUMN"
+            assert f"ALTER TABLE {table} {verb} {part};" in phase_4_upgrade_sql, part
+            added += 1
+    assert "ALTER TABLE policy_chunks ALTER COLUMN section_id DROP NOT NULL;" in phase_4_upgrade_sql
+    assert NULLABLE_SECTION_ID in orm_tables["policy_chunks"]
+    created = _table_parts(phase_4_upgrade_sql)
+    assert set(created) == PHASE_4_TABLES
+    for table in PHASE_4_TABLES:
+        assert created[table] == orm_tables[table]
+    assert _indexes(phase_4_upgrade_sql) == {orm_indexes[name] for name in PHASE_4_INDEXES}
+    assert len(re.findall(r"ALTER TABLE \w+ ADD ", phase_4_upgrade_sql)) == added
+
+
+def test_phase_4_migration_is_guarded_immutable_and_dimension_free(
+    phase_4_upgrade_sql: str,
+) -> None:
+    assert (
+        "IF EXISTS (SELECT 1 FROM policy_docs) OR EXISTS (SELECT 1 FROM policy_chunks) THEN"
+    ) in phase_4_upgrade_sql
+    assert "object_not_in_prerequisite_state" in phase_4_upgrade_sql
+    assert "CREATE FUNCTION reject_policy_corpus_mutation() RETURNS trigger" in phase_4_upgrade_sql
+    for table, trigger in PHASE_4_TRIGGERS.items():
+        assert (
+            f"CREATE TRIGGER {trigger} BEFORE UPDATE OR DELETE ON {table} "
+            "FOR EACH ROW EXECUTE FUNCTION reject_policy_corpus_mutation()"
+        ) in phase_4_upgrade_sql
+    upper = phase_4_upgrade_sql.upper()
+    assert "embedding VECTOR NOT NULL" in phase_4_upgrade_sql
+    assert re.search(r"\bVECTOR\(\d+\)", upper) is None
+    assert "USING HNSW" not in upper
+    assert "USING IVFFLAT" not in upper
+    assert "CREATE EXTENSION" not in upper
+    assert "INSERT INTO" not in phase_4_upgrade_sql.replace("INSERT INTO alembic_version", "")
+    assert "TRUNCATE" not in upper
+
+
+def test_phase_4_downgrade_reverses_every_change(phase_4_downgrade_sql: str) -> None:
+    assert (
+        "IF EXISTS (SELECT 1 FROM policy_chunk_embeddings) OR EXISTS (SELECT 1 FROM "
+        "policy_chunks) OR EXISTS (SELECT 1 FROM policy_docs) THEN"
+    ) in phase_4_downgrade_sql
+    for table, trigger in PHASE_4_TRIGGERS.items():
+        assert f"DROP TRIGGER IF EXISTS {trigger} ON {table}" in phase_4_downgrade_sql
+    assert "DROP FUNCTION IF EXISTS reject_policy_corpus_mutation()" in phase_4_downgrade_sql
+    assert re.findall(r"DROP TABLE (\w+);", phase_4_downgrade_sql) == ["policy_chunk_embeddings"]
+    for table, columns in PHASE_4_COLUMNS.items():
+        for column in columns:
+            assert f"ALTER TABLE {table} DROP COLUMN {column};" in phase_4_downgrade_sql
+    for table, constraints in PHASE_4_CONSTRAINTS.items():
+        for constraint in constraints:
+            assert f"ALTER TABLE {table} DROP CONSTRAINT {constraint};" in phase_4_downgrade_sql
+    for index in PHASE_4_INDEXES:
+        assert f"DROP INDEX {index};" in phase_4_downgrade_sql
+    assert "ALTER TABLE policy_chunks ALTER COLUMN section_id SET NOT NULL;" in (
+        phase_4_downgrade_sql
+    )
+    assert "DROP EXTENSION" not in phase_4_downgrade_sql.upper()
+    assert "trg_refunds_append_only" not in phase_4_downgrade_sql
+    assert "trg_audit_log_append_only" not in phase_4_downgrade_sql
+    assert f"version_num='{PHASE_3}'" in phase_4_downgrade_sql

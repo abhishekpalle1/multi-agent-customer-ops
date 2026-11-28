@@ -338,3 +338,48 @@ Branch `feature/p3-authorization-execution`. Phase 3 is complete: implementation
   - Real providers must implement the lookup-fencing contract before replacing the fakes.
   - Production authentication (the API fails closed), outbox publishing, return receipt / refund-on-receipt, replacement shipping, and case transitions are later phases.
   - Golden policy windows are anchored at 2026-11-01; services use the wall clock unless a `Clock` is injected, so manual runs against current dates see expired windows.
+
+## Phase 4: Policy RAG, retrieval evaluation — COMPLETE (evaluation-driven architecture deviation approved)
+Branch `feature/p4-policy-rag`. Phase 4 is closed with an approved deviation: production natural-language retrieval is vector-first (not hybrid), while lexical and hybrid remain implemented and testable. The development database was not touched. No commit or push.
+
+- Final production retrieval configuration:
+  - Embedding model/dimension: `gemini-embedding-2` at **768** dimensions (`SELECTED_EMBEDDING_DIMENSION = 768`).
+  - Retrieval default: explicit rule IDs use exact lookup first; otherwise vector retrieval.
+  - Hybrid RRF (`k=60`) remains available but non-default (experimental).
+  - Retrieval config version: `policy-retrieval-v2`.
+
+- Evaluation-label correction (single approved change):
+  - `data/golden/policy_retrieval_eval.json` bumped to `policy-retrieval-eval-v2`.
+  - PR-001 moved `RET-3.2` from `distractors` to `acceptable` (contrastive evidence), keeping `DMG-4.1` and `DMG-4.2` strongly relevant.
+  - New eval dataset hash: `e69febc9b5deaa04aab966ded1987669af6e83764e40edba9af687c0cf23f19c`.
+
+- Gates:
+  - Offline (`offline-fake-v1`): unchanged (hybrid Recall@5 >= 0.80, exact lookup = 1.0).
+  - Live (`live-gemini-v1`): Recall@5 >= 0.95, MRR >= 0.80, exact lookup = 1.0, zero adversarial rank-1 distractors.
+
+- Live benchmark (`policy-benchmark-live`, rolled back; eval v2, corpus `b1890eca2908...`):
+
+  | Configuration | R@1 | R@3 | R@5 | MRR | nDCG@5 | Exact | Intrusions | Adversarial rank-1 | p50 ms | p95 ms | Gate |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+  | lexical | 0.438 | 0.688 | 0.750 | 0.580 | 0.587 | 1.000 | 1 | 0 | 73.5 | 80.4 | FAIL |
+  | vector@768 | 0.812 | 0.938 | 0.969 | 0.902 | 0.894 | 1.000 | 0 | 0 | 96.3 | 127.9 | PASS |
+  | hybrid@768 | 0.688 | 0.906 | 0.938 | 0.814 | 0.825 | 1.000 | 0 | 0 | 127.0 | 147.2 | FAIL |
+  | vector@1536 | 0.781 | 0.938 | 0.953 | 0.891 | 0.896 | 1.000 | 0 | 0 | 102.2 | 128.6 | PASS |
+  | hybrid@1536 | 0.688 | 0.875 | 0.906 | 0.815 | 0.818 | 1.000 | 0 | 0 | 127.0 | 149.0 | FAIL |
+  | vector@3072 | 0.812 | 0.938 | 0.953 | 0.906 | 0.904 | 1.000 | 0 | 0 | 108.4 | 128.2 | PASS |
+  | hybrid@3072 | 0.688 | 0.906 | 0.906 | 0.817 | 0.824 | 1.000 | 0 | 0 | 134.9 | 163.9 | FAIL |
+
+  Selection: `vector@768` (smallest dimension within one-query tolerance of the best vector metrics).  
+  Benchmark artifact written: `data/golden/policy_retrieval_benchmark.json`.
+
+- Live single-config evaluation (`policy-eval-live`, rolled back, selected dimension 768):
+  - `vector@768`: Recall@5 `0.969`, MRR `0.902`, exact `1.000`, adversarial rank-1 distractors `0` (**PASS**).
+
+- Verification:
+  - Targeted Phase 4 tests: 58 passed.
+  - Full non-live verification (`tasks.ps1 check`): ruff + format + mypy strict passed; pytest `991 passed`, `27 skipped`, `9 deselected`.
+  - Test database remained on `0004_policy_retrieval`; policy tables empty after rolled-back live runs.
+
+- Remaining before merge/deploy (outside this local step):
+  - Push branch and run GitHub Actions CI.
+  - After CI, run development DB sequence: `migrate` -> `policy-ingest-dev` (and no-op re-run) -> `policy-retrieve` -> `seed-dev` -> `/health`.

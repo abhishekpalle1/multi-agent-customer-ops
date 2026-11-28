@@ -68,7 +68,7 @@ RESET_TABLES: Final = (
 """Phase-2-owned business and transactional tables: checked empty before seeding and
 truncated by a guarded reset."""
 
-PRESERVED_TABLES: Final = ("policy_docs", "policy_chunks")
+PRESERVED_TABLES: Final = ("policy_docs", "policy_chunks", "policy_chunk_embeddings")
 """Never truncated by reset-seed (Phase 4 owns the policy corpus and its embeddings)."""
 
 LOCK_TIMEOUT: Final = "120s"

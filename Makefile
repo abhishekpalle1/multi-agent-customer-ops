@@ -4,12 +4,15 @@ UV_RUN := uv run --locked
 
 .PHONY: help lock install migrate run lint format typecheck test test-unit test-live check \
 	synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test \
-	reset-seed-test
+	reset-seed-test policy-parse policy-ingest-test policy-ingest-dev policy-retrieve policy-eval \
+	policy-eval-live policy-probe-live policy-benchmark-live
 
 help:
 	@echo "Targets: lock install migrate run lint format typecheck test test-unit test-live check"
 	@echo "Synthetic data: synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test reset-seed-test"
 	@echo "  reset-seed-* are destructive and need ALLOW_DEV_DATABASE_RESET / ALLOW_TEST_DATABASE_RESET=true"
+	@echo "Policy retrieval: policy-parse policy-ingest-test policy-ingest-dev policy-retrieve Q=\"...\" policy-eval"
+	@echo "  live (Gemini): policy-eval-live policy-probe-live policy-benchmark-live"
 
 lock:
 	uv lock
@@ -67,3 +70,29 @@ seed-test:
 
 reset-seed-test:
 	APP_ENV=test $(UV_RUN) python -m support_ops.synthetic reset-seed --target test
+
+# Policy retrieval (Phase 4). Never run by check/test/migrate. Live targets call Gemini.
+policy-parse:
+	$(UV_RUN) python -m support_ops.rag parse
+
+policy-ingest-test:
+	APP_ENV=test $(UV_RUN) python -m support_ops.rag ingest --target test --embeddings fake
+
+policy-ingest-dev:
+	$(UV_RUN) python -m support_ops.rag ingest --target development
+
+policy-retrieve:
+	@test -n "$(Q)" || (echo 'Usage: make policy-retrieve Q="<query text>"' && exit 1)
+	$(UV_RUN) python -m support_ops.rag retrieve --target development --query "$(Q)"
+
+policy-eval:
+	APP_ENV=test $(UV_RUN) python -m support_ops.rag eval --embeddings fake
+
+policy-eval-live:
+	APP_ENV=test $(UV_RUN) python -m support_ops.rag eval --embeddings gemini
+
+policy-probe-live:
+	$(UV_RUN) python -m support_ops.rag probe
+
+policy-benchmark-live:
+	APP_ENV=test $(UV_RUN) python -m support_ops.rag benchmark --write

@@ -7,8 +7,8 @@ a clean baseline: schema at a compatible revision (``0002`` or ``0003``) and eve
 Phase-2-owned business / transactional table empty. If those tables already hold data (for
 example a manually seeded test dataset), the destructive tests are skipped with the reason
 shown rather than deleting it. After each destructive test, a ``finally`` block restores that
-baseline (Phase-2-owned tables truncated, schema unchanged) and leaves
-``policy_docs``/``policy_chunks`` untouched.
+baseline (Phase-2-owned tables truncated, schema unchanged) and leaves the policy-corpus
+tables untouched.
 """
 
 import dataclasses
@@ -345,6 +345,8 @@ def test_reset_preserves_the_policy_corpus_tables(
                     source_path="itest.md",
                     content_sha256="0" * 64,
                     effective_from=prepared.dataset.anchor,
+                    ruleset_version="synthetic-p1-2026.11",
+                    synthetic=True,
                 )
             )
             assert reset_and_seed_dataset(connection, prepared) is SeedOutcome.RESET_AND_INSERTED

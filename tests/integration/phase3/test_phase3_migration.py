@@ -19,6 +19,7 @@ from migration_helpers import (
     alembic_config,
     current_revision,
     migrate,
+    policy_corpus_row_count,
 )
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
@@ -42,6 +43,8 @@ def empty_head(exclusive_test_database: Engine) -> Iterator[Engine]:
     engine = exclusive_test_database
     if current_revision(engine) != HEAD_REVISION:
         pytest.skip(f"Migration tests need schema {HEAD_REVISION}.")
+    if policy_corpus_row_count(engine):
+        pytest.skip("Migration tests need empty policy-corpus tables (0004 downgrade guard).")
     with engine.connect() as connection:
         occupied = sorted(t for t, n in owned_table_counts(connection).items() if n)
     if occupied:

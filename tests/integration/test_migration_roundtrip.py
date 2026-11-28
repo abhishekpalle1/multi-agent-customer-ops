@@ -1,11 +1,12 @@
 """Destructive migration round trips: head -> 0001_enable_pgvector -> head, and
-head (0003) -> 0002 -> head.
+head (0004) -> 0002 -> head.
 
 Runs only when every destructive-test guard passes (APP_ENV=test,
 ALLOW_TEST_DATABASE_RESET=true, a non-empty TEST_DATABASE_URL distinct from DATABASE_URL);
 otherwise it is skipped with a visible reason. It holds the test-database advisory lock
 exclusively, so it never runs while another test session uses the shared test database, and
-it always restores head before releasing the lock.
+it always restores head before releasing the lock. It also skips while the policy-corpus
+tables hold rows, because migration 0004 refuses to downgrade over ingested policy data.
 """
 
 import pytest
@@ -15,6 +16,7 @@ from migration_helpers import (
     PHASE_1_REVISION,
     current_revision,
     migrate,
+    policy_corpus_row_count,
 )
 from sqlalchemy import Engine, text
 
@@ -24,6 +26,18 @@ pytestmark = pytest.mark.destructive_db
 
 DOMAIN_TABLES = sorted(Base.metadata.tables)
 PHASE_3_INDEXES = ("uq_actions_semantic_fingerprint_active", "uq_actions_order_id_in_flight")
+PHASE_4_TRIGGERS = (
+    "trg_policy_docs_immutable",
+    "trg_policy_chunks_immutable",
+    "trg_policy_chunk_embeddings_immutable",
+)
+
+
+@pytest.fixture
+def migratable(exclusive_test_database: Engine) -> Engine:
+    if policy_corpus_row_count(exclusive_test_database):
+        pytest.skip("Round trips need empty policy-corpus tables (0004 downgrade guard).")
+    return exclusive_test_database
 
 
 def _existing_domain_tables(engine: Engine) -> set[str]:
@@ -86,10 +100,20 @@ def _phase_3_objects(engine: Engine) -> tuple[int, int, int]:
     return int(columns), int(indexes), int(triggers)
 
 
+def _phase_4_trigger_count(engine: Engine) -> int:
+    with engine.connect() as connection:
+        return int(
+            connection.execute(
+                text("SELECT count(*) FROM pg_trigger WHERE tgname = ANY(:names)"),
+                {"names": list(PHASE_4_TRIGGERS)},
+            ).scalar_one()
+        )
+
+
 def test_downgrade_to_phase_0_and_restore_head(
-    exclusive_test_database: Engine, alembic_head_revision: str | None
+    migratable: Engine, alembic_head_revision: str | None
 ) -> None:
-    engine = exclusive_test_database
+    engine = migratable
     assert alembic_head_revision == HEAD_REVISION
     assert current_revision(engine) == HEAD_REVISION
     assert _existing_domain_tables(engine) == set(DOMAIN_TABLES)
@@ -109,23 +133,27 @@ def test_downgrade_to_phase_0_and_restore_head(
     assert _ledger_function_exists(engine)
     assert _ledger_trigger_count(engine) == 2
     assert _phase_3_objects(engine) == (3, 2, 1)
+    assert _phase_4_trigger_count(engine) == 3
     assert _vector_installed(engine)
 
 
-def test_downgrade_phase_3_to_phase_1_and_restore_head(exclusive_test_database: Engine) -> None:
-    engine = exclusive_test_database
+def test_downgrade_head_to_phase_1_and_restore_head(migratable: Engine) -> None:
+    engine = migratable
     assert current_revision(engine) == HEAD_REVISION
 
     try:
         migrate(engine, "downgrade", PHASE_1_REVISION)
 
         assert current_revision(engine) == PHASE_1_REVISION
-        assert _existing_domain_tables(engine) == set(DOMAIN_TABLES)
+        assert _existing_domain_tables(engine) == set(DOMAIN_TABLES) - {"policy_chunk_embeddings"}
         assert _phase_3_objects(engine) == (0, 0, 0)
+        assert _phase_4_trigger_count(engine) == 0
         assert _ledger_trigger_count(engine) == 2
     finally:
         migrate(engine, "upgrade", "head")
 
     assert current_revision(engine) == HEAD_REVISION
+    assert _existing_domain_tables(engine) == set(DOMAIN_TABLES)
     assert _phase_3_objects(engine) == (3, 2, 1)
+    assert _phase_4_trigger_count(engine) == 3
     assert _ledger_trigger_count(engine) == 2

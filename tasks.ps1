@@ -11,8 +11,14 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('help', 'lock', 'install', 'migrate', 'run', 'lint', 'format', 'typecheck',
         'test', 'test-unit', 'test-live', 'check', 'synthetic-validate', 'synthetic-manifest',
-        'phase3-expectations', 'seed-dev', 'reset-seed-dev', 'seed-test', 'reset-seed-test')]
-    [string]$Task = 'help'
+        'phase3-expectations', 'seed-dev', 'reset-seed-dev', 'seed-test', 'reset-seed-test',
+        'policy-parse', 'policy-ingest-test', 'policy-ingest-dev', 'policy-retrieve',
+        'policy-eval', 'policy-eval-live', 'policy-probe-live', 'policy-benchmark-live')]
+    [string]$Task = 'help',
+
+    # Query text for policy-retrieve.
+    [Parameter(Position = 1)]
+    [string]$Query = ''
 )
 
 Set-StrictMode -Version Latest
@@ -61,6 +67,19 @@ Synthetic data (dataset p2-v1; never run by check/test/migrate):
   seed-test           Seed TEST_DATABASE_URL if empty; no-op if identical; else refuse
   reset-seed-test     DESTRUCTIVE: truncate + reseed TEST_DATABASE_URL
                       (requires ALLOW_TEST_DATABASE_RESET=true)
+
+Policy retrieval (Phase 4; never run by check/test/migrate):
+  policy-parse          Parse + validate data/policies; print chunk IDs, hashes, fingerprint
+  policy-ingest-test    Idempotent ingestion into TEST_DATABASE_URL (fake embeddings)
+  policy-ingest-dev     Idempotent ingestion into DATABASE_URL with Gemini embeddings
+                        (requires APP_ENV=development and a selected embedding dimension)
+  policy-retrieve "q"   Read-only vector retrieval against DATABASE_URL (Gemini query embedding)
+  policy-eval           Offline evaluation (fake embeddings) on TEST_DATABASE_URL, rolled back
+  policy-eval-live      Live Gemini evaluation of the selected dimension (rolled back)
+  policy-probe-live     Live Gemini embedding-contract probe (dimensions, list input)
+  policy-benchmark-live Live benchmark of all candidate dimensions (rolled back); writes
+                        data/golden/policy_retrieval_benchmark.json only when a
+                        configuration passes the live gate and is selected
 '@ | Write-Host
 }
 
@@ -100,6 +119,25 @@ try {
         }
         'reset-seed-test' {
             Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.synthetic reset-seed --target test }
+        }
+        'policy-parse' { Invoke-Uv run --locked python -m support_ops.rag parse }
+        'policy-ingest-test' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.rag ingest --target test --embeddings fake }
+        }
+        'policy-ingest-dev' { Invoke-Uv run --locked python -m support_ops.rag ingest --target development }
+        'policy-retrieve' {
+            if (-not $Query) { throw 'Usage: .\tasks.ps1 policy-retrieve "<query text>"' }
+            Invoke-Uv run --locked python -m support_ops.rag retrieve --target development --query $Query
+        }
+        'policy-eval' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.rag eval --embeddings fake }
+        }
+        'policy-eval-live' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.rag eval --embeddings gemini }
+        }
+        'policy-probe-live' { Invoke-Uv run --locked python -m support_ops.rag probe }
+        'policy-benchmark-live' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.rag benchmark --write }
         }
     }
 }
