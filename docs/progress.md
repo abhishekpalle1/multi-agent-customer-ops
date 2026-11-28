@@ -383,3 +383,12 @@ Branch `feature/p4-policy-rag`. Phase 4 is closed with an approved deviation: pr
 - Remaining before merge/deploy (outside this local step):
   - Push branch and run GitHub Actions CI.
   - After CI, run development DB sequence: `migrate` -> `policy-ingest-dev` (and no-op re-run) -> `policy-retrieve` -> `seed-dev` -> `/health`.
+
+
+## Architecture scope decision: Phase 5 LLM-facing tool catalog reduced to 9 tools
+Documentation-only change to `docs/architecture.md` (Sections 1, 4.1-4.5, 6.3-6.4, 7.2-7.5, 13, 22). No application code, tests, or migrations changed. The five-agent architecture is unchanged.
+
+- Phase 5 will implement 9 LLM-facing tools (not 15): `list_customer_orders`, `get_order`, `search_policy`, `retrieve_policy_section`, `calculate_refund_amount`, `propose_action`, `execute_action`, `get_action_status`, `escalate_to_human` (shared, counted once).
+- `get_order` consolidates `get_order_details`, `get_tracking_status`, `get_payment_status`, and `get_return_status`.
+- Removed from LLM-facing scope: `search_product_manual` (no product-manual corpus exists), `create_return_label` (done by deterministic return execution), `update_case` (deterministic service/orchestration responsibility).
+- Backend capabilities are unchanged; only the LLM-facing surface shrinks. `ToolSpec` registry, permission wrapper, and `ToolCallRecord` recorder remain required Phase 5 deliverables, and eval requirements for the retained tools are not reduced.
