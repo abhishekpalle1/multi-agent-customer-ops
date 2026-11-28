@@ -4,7 +4,7 @@ Policy-grounded multi-agent orchestration for transaction-safe customer operatio
 The design is specified in [docs/architecture.md](docs/architecture.md); build status is
 tracked in [docs/progress.md](docs/progress.md).
 
-**Current phase: 4 (policy RAG, vector-first retrieval, retrieval evaluation).**
+**Current phase: 6 (multi-agent orchestration).**
 Phase 0 provides configuration, PostgreSQL + pgvector connectivity, Alembic, `GET /health`,
 the Gemini provider smoke test, and CI. Phase 1 adds the deterministic domain layer
 (`src/support_ops/domain/`: enums, Pydantic contracts, refund calculator, executable policy
@@ -19,6 +19,14 @@ behavior uses an LLM. Phase 4 adds policy-prose parsing, rule-aware chunking, em
 PostgreSQL full-text + pgvector retrieval (vector default, lexical and hybrid retained), and a retrieval evaluation
 (`src/support_ops/rag/`, migration `0004_policy_retrieval`); retrieved policy text is
 evidence only and never decides anything.
+
+## Multi-agent run (Phase 6)
+
+Use the in-process orchestrator entry point in
+[`src/support_ops/agents/orchestrator.py`](C:/dev/multi-agent-customer-ops/src/support_ops/agents/orchestrator.py).
+It runs exactly five agents (Triage, Order, Policy, Resolution, Action) through the
+Agents SDK runtime adapter while keeping all business authority in deterministic services
+and the Phase 5 `ToolRegistry`.
 
 ## Prerequisites
 

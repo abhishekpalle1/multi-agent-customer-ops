@@ -77,6 +77,7 @@ class ToolRegistry:
         )
         error_type: str | None = None
         metadata: dict[str, MetadataValue] = {}
+        guard_reason: str | None = None
         cancelled: asyncio.CancelledError | None = None
         try:
             spec = self.get(tool_name)
@@ -125,45 +126,62 @@ class ToolRegistry:
                     )
                 else:
                     trusted_inputs = spec.trusted_inputs
-                    output: DomainModel
-                    try:
-                        output = await spec.handler(context, parsed)
-                    except asyncio.CancelledError as exc:
-                        cancelled = exc
-                        error_type = type(exc).__name__
-                        mapped = make_error(ToolErrorCode.INTERNAL_ERROR)
-                        result = ToolResult(
-                            tool_call_id=tool_call_id,
-                            tool_name=spec.name.value,
-                            status=ToolResultStatus.ERROR,
-                            error=mapped,
+                    if context.guard is not None:
+                        guard_reason = context.guard.admit(
+                            agent=agent,
+                            spec=spec,
+                            arguments=parsed,
                         )
-                    except Exception as exc:
-                        error_type = type(exc).__name__
-                        mapped = map_exception(exc, tool_class=spec.tool_class)
+                    if guard_reason is not None:
+                        permission = ToolPermission.DENIED_BY_RUN_GUARD
                         result = ToolResult(
                             tool_call_id=tool_call_id,
                             tool_name=spec.name.value,
                             status=ToolResultStatus.ERROR,
-                            error=mapped,
+                            error=make_error(ToolErrorCode.CALL_NOT_PERMITTED),
                         )
                     else:
-                        if type(output) is not spec.output_model:
-                            error_type = "OutputTypeMismatchError"
+                        output: DomainModel
+                        try:
+                            output = await spec.handler(context, parsed)
+                        except asyncio.CancelledError as exc:
+                            cancelled = exc
+                            error_type = type(exc).__name__
+                            mapped = make_error(ToolErrorCode.INTERNAL_ERROR)
                             result = ToolResult(
                                 tool_call_id=tool_call_id,
                                 tool_name=spec.name.value,
                                 status=ToolResultStatus.ERROR,
-                                error=make_error(ToolErrorCode.INTERNAL_ERROR),
+                                error=mapped,
                             )
-                        else:
-                            metadata = collect_result_metadata(output, spec.result_metadata_fields)
+                        except Exception as exc:
+                            error_type = type(exc).__name__
+                            mapped = map_exception(exc, tool_class=spec.tool_class)
                             result = ToolResult(
                                 tool_call_id=tool_call_id,
                                 tool_name=spec.name.value,
-                                status=ToolResultStatus.OK,
-                                output=output,
+                                status=ToolResultStatus.ERROR,
+                                error=mapped,
                             )
+                        else:
+                            if type(output) is not spec.output_model:
+                                error_type = "OutputTypeMismatchError"
+                                result = ToolResult(
+                                    tool_call_id=tool_call_id,
+                                    tool_name=spec.name.value,
+                                    status=ToolResultStatus.ERROR,
+                                    error=make_error(ToolErrorCode.INTERNAL_ERROR),
+                                )
+                            else:
+                                metadata = collect_result_metadata(
+                                    output, spec.result_metadata_fields
+                                )
+                                result = ToolResult(
+                                    tool_call_id=tool_call_id,
+                                    tool_name=spec.name.value,
+                                    status=ToolResultStatus.OK,
+                                    output=output,
+                                )
         finally:
             completed = datetime.now(UTC)
             duration_ms = max(0, int((completed - started).total_seconds() * 1000))
@@ -179,6 +197,7 @@ class ToolRegistry:
                     tool_class=spec.tool_class if spec is not None else None,
                     side_effect=spec.side_effect if spec is not None else None,
                     permission=permission,
+                    guard_reason=guard_reason,
                     llm_supplied_args=llm_supplied_args,
                     rejected_arg_fields=rejected_arg_fields,
                     trusted_injected_args=tuple(trusted_inputs),

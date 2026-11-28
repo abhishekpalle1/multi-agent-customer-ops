@@ -14,7 +14,7 @@ from support_ops.domain.models import AuthContext, DomainModel
 from support_ops.services.clock import FixedClock
 from support_ops.services.errors import ActionNotFoundError
 from support_ops.tools.catalog import build_tool_registry
-from support_ops.tools.context import ToolExecutionContext
+from support_ops.tools.context import ToolExecutionContext, ToolInvocationGuard
 from support_ops.tools.errors import ToolErrorCode
 from support_ops.tools.recorder import InMemoryToolRecorder
 from support_ops.tools.registry import DuplicateToolError, ToolRegistry
@@ -45,7 +45,11 @@ async def _echo(_: ToolExecutionContext, __: EchoInput) -> EchoOutput:
     return EchoOutput(ok=True)
 
 
-def _context(auth: AuthContext | None = None) -> tuple[ToolExecutionContext, InMemoryToolRecorder]:
+def _context(
+    auth: AuthContext | None = None,
+    *,
+    guard: ToolInvocationGuard | None = None,
+) -> tuple[ToolExecutionContext, InMemoryToolRecorder]:
     recorder = InMemoryToolRecorder()
     context = ToolExecutionContext(
         auth=auth,
@@ -54,6 +58,7 @@ def _context(auth: AuthContext | None = None) -> tuple[ToolExecutionContext, InM
         services=object(),  # type: ignore[arg-type]
         recorder=recorder,
         clock=FixedClock(datetime(2026, 11, 1, 12, 0, tzinfo=UTC)),
+        guard=guard,
     )
     return context, recorder
 
@@ -378,6 +383,64 @@ async def test_unavailable_retryable_for_read_not_for_mutate() -> None:
     assert read.error.retryable
     assert mutate.error.code is ToolErrorCode.UNAVAILABLE
     assert not mutate.error.retryable
+
+
+@pytest.mark.asyncio
+async def test_guard_denial_records_args_reason_and_skips_handler() -> None:
+    called = False
+
+    class DenyGuard:
+        def admit(
+            self, *, agent: AgentName, spec: ToolSpec[Any, Any], arguments: DomainModel
+        ) -> str | None:
+            assert agent is AgentName.ORDER_AGENT
+            assert spec.name is ToolName.SEARCH_POLICY
+            assert isinstance(arguments, EchoInput)
+            return "write_limit_reached"
+
+    async def handler(_: ToolExecutionContext, __: EchoInput) -> EchoOutput:
+        nonlocal called
+        called = True
+        return EchoOutput(ok=True)
+
+    registry = ToolRegistry((_spec(handler=handler, auth=AuthRequirement.NONE),))
+    context, recorder = _context(guard=DenyGuard())
+
+    result = await registry.invoke(
+        context,
+        agent=AgentName.ORDER_AGENT,
+        tool_name="search_policy",
+        arguments={"value": 7},
+    )
+    assert result.error.code is ToolErrorCode.CALL_NOT_PERMITTED
+    assert not called
+    record = recorder.records()[-1]
+    assert record.permission.value == "denied_by_run_guard"
+    assert record.guard_reason == "write_limit_reached"
+    assert record.llm_supplied_args == {"value": 7}
+
+
+@pytest.mark.asyncio
+async def test_no_guard_keeps_existing_behavior() -> None:
+    called = False
+
+    async def handler(_: ToolExecutionContext, args: EchoInput) -> EchoOutput:
+        nonlocal called
+        called = True
+        assert args.value == 9
+        return EchoOutput(ok=True)
+
+    registry = ToolRegistry((_spec(handler=handler, auth=AuthRequirement.NONE),))
+    context, recorder = _context()
+    result = await registry.invoke(
+        context,
+        agent=AgentName.ORDER_AGENT,
+        tool_name="search_policy",
+        arguments={"value": 9},
+    )
+    assert result.status.value == "ok"
+    assert called
+    assert recorder.records()[-1].guard_reason is None
 
 
 def test_tool_spec_invariants_and_forbidden_scan() -> None:

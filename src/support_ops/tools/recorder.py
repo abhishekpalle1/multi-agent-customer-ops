@@ -20,6 +20,7 @@ class ToolPermission(StrEnum):
     DENIED_UNKNOWN_TOOL = "denied_unknown_tool"
     DENIED_NOT_ALLOWLISTED = "denied_not_allowlisted"
     DENIED_AUTH_REQUIRED = "denied_auth_required"
+    DENIED_BY_RUN_GUARD = "denied_by_run_guard"
 
 
 class ToolCallStatus(StrEnum):
@@ -42,6 +43,7 @@ class ToolCallRecord(DomainModel):
     tool_class: ToolClass | None
     side_effect: SideEffect | None
     permission: ToolPermission
+    guard_reason: str | None = None
 
     llm_supplied_args: dict[str, object] | None
     rejected_arg_fields: tuple[str, ...]
