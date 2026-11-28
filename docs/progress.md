@@ -268,8 +268,8 @@ Phase 2 is complete:
   - **Phase 3 consistency:** Phase 3 must keep the replacement stock definition (available inventory ≥ requested quantity) consistent with the manifest.
   - **Reset scope:** `reset-seed-*` preserves `policy_docs` and `policy_chunks`. Policy ingestion, chunking, and embeddings remain Phase 4.
 
-## Phase 3: Trusted facts, authorization, approval, deterministic execution — IMPLEMENTED (awaiting review)
-Branch `feature/p3-authorization-execution`. Implementation and test-database verification are complete. Not yet done (by instruction): commit/push, GitHub Actions CI, and the development-database migration to `0003`. No Phase 3 code uses an LLM; no dependency was added (`pyproject.toml` and `uv.lock` unchanged); `docs/architecture.md`, migrations `0001`/`0002`, and `data/golden/scenarios.json` are unchanged.
+## Phase 3: Trusted facts, authorization, approval, deterministic execution — COMPLETE
+Branch `feature/p3-authorization-execution`. Phase 3 is complete: implementation, the full local non-live suite (PostgreSQL integration and concurrency included), Phase 3 migration verification, GitHub Actions CI, and the development-database migration and health check have all passed. No Phase 3 code uses an LLM; no dependency was added (`pyproject.toml` and `uv.lock` unchanged); `docs/architecture.md`, migrations `0001`/`0002`, and `data/golden/scenarios.json` are unchanged.
 
 - Built:
   - `src/support_ops/domain/`:
@@ -302,32 +302,38 @@ Branch `feature/p3-authorization-execution`. Implementation and test-database ve
   - **Cases:** `authorize(..., case_id=None)` creates an open case; a supplied case must belong to the customer and to no other order. The `CASE-DUPLICATE-001` and `CASE-TIMEOUT-COMMIT-001` rows are created by Phase 3 test fixtures, not by the seed.
   - **Phase 2 compatibility:** seeding accepts schema `0002` or `0003` (`COMPATIBLE_SCHEMA_REVISIONS`); the manifest keeps `0002` as the minimum and is unchanged. Plain `seed-*` refuses once any operational row exists; only the explicitly guarded `reset-seed-*` truncates them.
   - Audit/outbox are written in the same transaction as each state change; outbox publishing remains out of scope.
+  - **History is immutable:** refund ledger rows (`refunds`, `refund_items`) are append-only (the `0002` triggers still reject UPDATE/DELETE) and are written only for a verified committed refund, at most once per action. `audit_log` is append-only (the `0003` trigger). Corrections must be new compensating rows.
 - Migration `0003_action_execution_controls` (hand-written, frozen literals; `0001`/`0002` untouched):
   - `actions`: `semantic_fingerprint` (NOT NULL, SHA-256 format), `currency`, `shipping_amount`, `authorization_policy_version`, `provider_operation`, `provider_reference`, `provider_diagnostic`, `failure_code`, `reconciliation_attempts`, `last_reconciled_at`, each with named CHECKs tying it to status/decision. `ck_actions_refund_requires_positive_amount` relaxed for `proposed`/`denied` refunds. Partial unique indexes `uq_actions_semantic_fingerprint_active` (status NOT IN denied/failed) and `uq_actions_order_id_in_flight` (status IN executing/unknown).
   - `action_items.amount` (authorized amount per line).
   - `audit_log` append-only trigger (`reject_audit_log_mutation`; TRUNCATE still allowed). This closes the Phase 1 known gap.
   - The upgrade refuses if `actions` has rows (SQLSTATE 55000). The downgrade reverses everything; no seed data; `vector` and the ledger triggers are untouched.
+  - **Released migration history:** `0003_action_execution_controls` has been applied to the development database and is now released, frozen history. It must not be edited; future schema changes must be new migrations (`0004` onward).
 - Phase 0–2 test adjustments (coupled to the approved changes): `AuthContext` tests (supervisor identity); offline DDL test split into the `0002` baseline vs the `0003` changes; migration round trip at the new head plus `0003 → 0002 → 0003`; synthetic seed tests accept compatible revisions; Phase 1 constraint-test builders fill the `0003` columns consistently.
-- Verification completed (local Windows, CPython 3.12.12; Supabase **test** database via `TEST_DATABASE_URL`; `APP_ENV=test` and `ALLOW_TEST_DATABASE_RESET=true` set for the run only):
-  - **Static checks:** Ruff passed (`ruff check .`); Ruff format check passed (`ruff format --check .`); mypy strict passed.
-  - **Unit tests:** 559 passed, including 133 new Phase 3 unit/Hypothesis tests (`tests/unit/actions`).
-  - **Integration tests:** 240 passed, including 119 new Phase 3 tests (`tests/integration/phase3`).
-  - **Complete non-live suite** (`pytest -m "not live_llm"`): 803 collected, 4 `live_llm` deselected, 799 selected, **799 passed, 0 failed, 0 skipped**. Phase 0–2 regression tests all passed.
-  - **PostgreSQL integration and concurrency verification** passed against `TEST_DATABASE_URL`.
-  - **Phase 3 migration verification passed:**
-    - A seeded `p2-v1` database upgraded from `0002` to `0003`.
-    - Phase 2 fingerprints and reconciliation were unchanged.
-    - `0003 → 0002 → 0003` passed.
-    - The full migration round trip passed.
-    - The ORM/schema drift check passed.
-    - The test database finished at `0003_action_execution_controls` with the Phase-2-owned tables empty.
-  - **`synthetic-validate` passed**; the generated `data/golden/phase3_authorization.json` is current.
-  - **Dependencies:** no changes; `pyproject.toml` and `uv.lock` remain unchanged.
-  - Note: on this Windows machine, running `tasks.ps1 check` through a nested `powershell -File` pipe left `uv` hung after its child process exited (uv trampoline job-object warning). The same checks completed successfully when run directly with `uv run --locked`; the results above are from those direct runs.
-- Pending (not done, by instruction):
-  - Review, then commit/push and GitHub Actions CI on the final Phase 3 code.
-  - Development database: `tasks.ps1 migrate` (`0002 → 0003`), confirm the revision, `seed-dev` → `already_present`, `GET /health` → 200. No Phase 3 rows should be written to the development database (any would make `seed-dev` refuse afterwards, by design).
-- Known gaps / follow-ups:
+- Final verification:
+  - **Local Windows (CPython 3.12.12), against the Supabase test database via `TEST_DATABASE_URL`** (`APP_ENV=test` and `ALLOW_TEST_DATABASE_RESET=true` set for the run only):
+    - Ruff passed (`ruff check .`); Ruff format check passed (`ruff format --check .`); mypy strict passed.
+    - Full non-live suite (`pytest -m "not live_llm"`): 803 collected, 4 `live_llm` deselected, 799 selected, **799 passed, 0 failed, 0 skipped**. That is 559 unit tests (133 new Phase 3 unit/Hypothesis tests) and 240 integration tests (119 new Phase 3 tests). Phase 0–2 regression tests all passed.
+    - PostgreSQL integration and concurrency tests passed.
+    - Phase 3 migration verification passed:
+      - A seeded `p2-v1` database upgraded successfully from `0002` through `0003_action_execution_controls`.
+      - The Phase 2 dataset fingerprints and reconciliation remained unchanged.
+      - `0003 → 0002 → 0003` passed.
+      - The full migration round trip passed.
+      - ORM/schema drift verification passed.
+      - The test database finished at `0003_action_execution_controls` with the Phase-2-owned tables empty.
+    - Note: on this Windows machine, running `tasks.ps1 check` through a nested `powershell -File` pipe left `uv` hung after its child process exited (uv trampoline job-object warning). The same checks completed successfully when run directly with `uv run --locked`; the local results above are from those direct runs.
+  - **GitHub Actions CI:** passed on the final Phase 3 implementation, using its own ephemeral PostgreSQL 17 + pgvector service database (no Supabase database, no secrets, `live_llm` excluded).
+  - **Synthetic data:** `synthetic-validate` passed against the final code; the committed Phase 2 manifest and the generated `data/golden/phase3_authorization.json` are current.
+  - **Development database:**
+    - Migrated to and confirmed at `0003_action_execution_controls (head)`.
+    - `seed-dev` returned `already_present`; no synthetic rows were duplicated or reset.
+    - Phase 2 `p2-v1` remains intact with fingerprint `3cecef171648bfb9c2bc4536f96d658ce318ee67fc531e19179d0cd268b3290f`.
+    - The development database was **not** reset.
+    - No Phase 3 operational rows (cases, actions, approvals) were created manually in the development database.
+  - **Local FastAPI app:** started successfully; `GET /health` returned HTTP 200 (app = ok, database = ok, pgvector = ok, pgvector version 0.8.2).
+  - **Dependencies:** no new Python dependency; `pyproject.toml` and `uv.lock` remain unchanged.
+- Known gaps / follow-ups (no open Phase 3 verification items):
   - The $150 limit and its inclusivity are an approved project decision inferred from the 149/150/151 fixtures; the architecture states no number.
   - Real providers must implement the lookup-fencing contract before replacing the fakes.
   - Production authentication (the API fails closed), outbox publishing, return receipt / refund-on-receipt, replacement shipping, and case transitions are later phases.
