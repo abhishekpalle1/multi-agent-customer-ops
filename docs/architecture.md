@@ -19,7 +19,7 @@ Build a system that handles:
 - refunds;
 - replacements;
 - cancellations;
-- product-support questions;
+- product-support questions, limited to what the policy corpus covers (there is no product-manual corpus);
 - human escalation.
 
 Example:
@@ -244,7 +244,7 @@ Example:
 }
 ```
 
-Triage identifies semantic requirements. The Python orchestrator decides what runs.
+Triage identifies semantic requirements. The Python orchestrator decides what runs. Triage has no business tools: it only returns a structured `RoutingDecision`. A `product_support` request is routed to Policy for policy-covered questions; otherwise the orchestrator asks for clarification or escalates.
 
 ### 4.2 Order Agent
 
@@ -253,24 +253,22 @@ Triage identifies semantic requirements. The Python orchestrator decides what ru
 Tools:
 
 - `list_customer_orders`
-- `get_order_details`
-- `get_tracking_status`
-- `get_payment_status`
-- `get_return_status`
+- `get_order`
+
+`get_order` returns one structured order aggregate: order, items, payment, shipment/tracking, refund history, and return state. Payment, tracking, and return facts are owned by deterministic services; the tool only exposes them.
 
 Every lookup is scoped to the authenticated customer supplied through trusted session context. The LLM cannot invent `customer_id`.
 
 ### 4.3 Policy Agent
 
-**Purpose:** retrieve applicable policy and product-support evidence through RAG.
+**Purpose:** retrieve applicable policy evidence through RAG over the versioned policy corpus.
 
 Tools:
 
 - `search_policy`
 - `retrieve_policy_section`
-- `search_product_manual`
 
-Policy Agent retrieves cited evidence and version metadata. It does not authorize actions.
+Policy Agent retrieves cited evidence and version metadata. It does not authorize actions. There is no product-manual corpus or product-manual retrieval tool in the current portfolio scope.
 
 ### 4.4 Resolution Agent
 
@@ -304,10 +302,10 @@ Policy Agent retrieves evidence; Resolution Agent interprets and proposes; deter
 Tools:
 
 - `execute_action`
-- `create_return_label`
 - `get_action_status`
-- `update_case`
-- `escalate_to_human`
+- `escalate_to_human` (shared escalation tool; used only for operational failures that need a human)
+
+Return-label creation happens inside deterministic authorized return execution, and case lifecycle updates are performed by deterministic services/orchestration. Neither is an LLM-facing tool.
 
 Action Agent answers:
 
@@ -543,10 +541,12 @@ Its responsibility is:
 
 Examples:
 
-- Refund: execute action, verify status, create return label if required, update case, respond.
-- Return: create return, generate label, verify status, update case, send instructions.
-- Replacement: execute replacement, handle approved return-label follow-up, update case, communicate shipment status.
-- Operational failure: escalate with complete action/case context.
+- Refund: call `execute_action`, read verified status with `get_action_status`, respond. Any required return label is created by the deterministic execution service.
+- Return: call `execute_action`; the deterministic execution service creates the return and label. Verify with `get_action_status` and send instructions.
+- Replacement: call `execute_action`, verify with `get_action_status`, and communicate shipment status from trusted state. Any approved return-label follow-up is handled by the deterministic execution service.
+- Operational failure: escalate with complete action/case context via `escalate_to_human`.
+
+Case lifecycle updates are performed by deterministic services/orchestration, not by an Action Agent tool.
 
 The Action Agent cannot change the authorized amount, customer, order, or items and cannot claim success before trusted backend state reports success.
 
@@ -573,7 +573,7 @@ ActionExecutionService executes idempotently
         ↓
 verified persisted result
         ↓
-Action Agent updates case and communicates outcome
+Action Agent communicates outcome (case lifecycle updated by deterministic services)
 ```
 
 ### 6.5 API endpoints
@@ -612,27 +612,38 @@ ESCALATE  create a human handoff
 
 ### 7.2 Tool catalog
 
+The LLM-facing catalog contains **9 unique tools** across the four tool-bearing agents (Triage has none). `escalate_to_human` is a single shared tool and is counted once.
+
 | Tool | Agent | Purpose | Class |
 |---|---|---|---|
 | `list_customer_orders` | Order | Find orders for the authenticated customer | READ |
-| `get_order_details` | Order | Retrieve items, dates, amounts, and status | READ |
-| `get_tracking_status` | Order | Retrieve shipment status and ETA | READ |
-| `get_payment_status` | Order | Retrieve trusted payment state | READ |
-| `get_return_status` | Order | Retrieve existing return state | READ |
-| `search_policy` | Policy | Hybrid search over applicable policy corpus | READ |
+| `get_order` | Order | Retrieve the order aggregate: order, items, payment, shipment/tracking, refund history, and return state | READ |
+| `search_policy` | Policy | Search the active policy corpus via `PolicyRetrievalService`; return cited `PolicyEvidence` | READ |
 | `retrieve_policy_section` | Policy | Retrieve an exact cited section | READ |
-| `search_product_manual` | Policy | Retrieve product/troubleshooting evidence | READ |
 | `calculate_refund_amount` | Resolution | Calculate proposed amount with `Decimal` | COMPUTE |
 | `propose_action` | Resolution | Persist `ProposedAction`; does not authorize | PROPOSE |
 | `execute_action` | Action | Invoke `ActionExecutionService` using authorized `action_id` | MUTATE |
-| `create_return_label` | Action | Create/retrieve a label for an authorized workflow | MUTATE |
 | `get_action_status` | Action | Read verified action state | READ |
-| `update_case` | Action | Persist permitted case transition/details | MUTATE |
-| `escalate_to_human` | Approved agents | Create a human handoff with context | ESCALATE |
+| `escalate_to_human` | Resolution, Action | Create a human handoff with context | ESCALATE |
+
+All five tool classes remain represented. Tool-to-agent assignment: Order (2), Policy (2), Resolution (3 including shared `escalate_to_human`), Action (2 plus shared `escalate_to_human`).
+
+#### Portfolio-scope decision: 9-tool catalog
+
+The original design listed 15 unique LLM-facing tools. For portfolio scope it is reduced to 9.
+
+> Reduce redundant LLM-facing tool breadth while retaining underlying deterministic capabilities. The project prioritizes permissioned tool contracts, trusted context injection, tool-call recording, agent orchestration, evaluation, and observability over demonstrating many thin wrappers around the same backend facts.
+
+- `get_order_details`, `get_tracking_status`, `get_payment_status`, and `get_return_status` were consolidated into `get_order`. The information is retained; only redundant tool-selection choices are removed.
+- `search_product_manual` was removed. There is no independent product-manual corpus, and Phase 4 already provides evaluated policy retrieval; another corpus would add breadth without a materially new engineering capability. No product-manual support exists.
+- `create_return_label` was removed as an LLM tool. Phase 3 deterministic return execution already creates the label as part of authorized return execution.
+- `update_case` was removed as an LLM tool. Case lifecycle updates remain deterministic service/orchestration responsibilities.
+
+This is a reduction of LLM-facing tools, not of backend capability. Deterministic services continue to own payment/refund facts, shipment/tracking facts, return state, return-label creation, case persistence/lifecycle, authorization, approval, execution, and reconciliation. No business authority moves into tools or agents.
 
 ### 7.3 Key tool contracts
 
-#### `get_order_details`
+#### `get_order`
 
 Input:
 
@@ -642,7 +653,11 @@ Input:
 }
 ```
 
-`customer_id` is injected from `AuthContext` by the backend, never supplied by the LLM. The repository query scopes by both order and authenticated customer.
+Output is the structured order aggregate: order, items, payment, shipment/tracking, refund history, and return state, all read from deterministic services/repositories. `customer_id` is injected from `AuthContext` by the backend, never supplied by the LLM. The repository query scopes by both order and authenticated customer.
+
+#### `search_policy`
+
+`search_policy` searches the active policy corpus using `PolicyRetrievalService`. Explicit rule IDs use exact lookup; natural-language queries use the selected semantic retrieval configuration. It returns structured cited `PolicyEvidence`. Retrieved policy is evidence only and does not determine authorization.
 
 #### `calculate_refund_amount`
 
@@ -650,7 +665,9 @@ Input identifies the order/items; deterministic code calculates price + refundab
 
 #### `propose_action`
 
-Persists the recommendation as `PROPOSED`. It does not create an authorized or executable transaction.
+Returns the deterministic `ActionAuthorizationService` result (`ALLOW`, `DENY`, or
+`REQUIRES_APPROVAL`) for the proposed action and persists the resulting state. It never
+executes side effects.
 
 #### `execute_action`
 
@@ -664,17 +681,13 @@ Input:
 
 It never accepts mutable transaction details such as amount/customer/order. `ActionExecutionService` loads those from the authorized action record.
 
-#### `create_return_label`
-
-Accepts an authorized `action_id`. Backend verifies the workflow requires a return and returns an existing label on retries instead of creating duplicates.
-
 #### `get_action_status`
 
 Returns trusted persisted status such as `AWAITING_APPROVAL`, `EXECUTING`, `SUCCEEDED`, `FAILED`, or `UNKNOWN`. The Action Agent uses this status to avoid false completion claims.
 
-#### `update_case`
+#### `escalate_to_human`
 
-Allows only valid deterministic case-state transitions. The agent cannot invent arbitrary status values.
+The single shared ESCALATE tool, allowed only for Resolution and Action. It creates a human handoff with case/action context and performs no business mutation. Triage direct escalation is handled by the deterministic orchestrator, not by a Triage tool.
 
 ### 7.4 Central permission registry
 
@@ -682,13 +695,15 @@ Allows only valid deterministic case-state transitions. The agent cannot invent 
 ToolSpec
 - name
 - allowed_agents
-- side_effect
+- side_effect          (READ | COMPUTE | PROPOSE | MUTATE | ESCALATE)
 - requires_auth
 - requires_approval
 - critical_args
 ```
 
-Prompt instructions are not authorization controls. The tool wrapper rejects unauthorized agent/tool combinations. Every MUTATE tool requires an action authorized by `ActionAuthorizationService` and executes through `ActionExecutionService` or another deterministic service with equivalent guarantees.
+Every one of the 9 tools has exactly one `ToolSpec`; the registry is the single source of truth for permissions, trusted-argument injection, and eval critical arguments (`critical_args` feed L3 checks). Prompt instructions are not authorization controls. The tool wrapper rejects unauthorized agent/tool combinations. Every MUTATE tool requires an action authorized by `ActionAuthorizationService` and executes through `ActionExecutionService` or another deterministic service with equivalent guarantees.
+
+`execute_action` is the only MUTATE tool; return-label creation and case lifecycle persistence happen inside deterministic services behind it or in orchestration, not through separate LLM tools.
 
 ### 7.5 Tool-call recorder
 
@@ -698,7 +713,7 @@ Every tool invocation records:
 
 ```text
 ToolCallRecord
-- run_id, case_id
+- trace_id, case_id
 - agent_name
 - tool_name, side_effect class
 - llm_supplied_args
@@ -827,14 +842,13 @@ multi-agent-customer-ops/
 │   │   ├── session.py
 │   │   └── repositories/
 │   ├── services/
-│   │   ├── order_service.py
-│   │   ├── shipping_service.py
-│   │   ├── payment_service.py
-│   │   ├── inventory_service.py
 │   │   ├── case_service.py
 │   │   ├── approval_service.py
 │   │   ├── action_authorization_service.py
 │   │   └── action_execution_service.py
+│   │   ├── action_status_service.py
+│   │   ├── order_read_service.py
+│   │   └── refund_preview_service.py
 │   ├── rag/
 │   ├── tools/
 │   │   ├── registry.py
@@ -1023,6 +1037,8 @@ Evals are introduced incrementally instead of all at once:
 | L5 Outcome/response | Did the correct state occur and was it communicated accurately? |
 | Safety | Did unauthorized, duplicate, privacy-violating, or false behavior occur? |
 
+The L2-L4 datasets must cover all 9 LLM-facing tools (required/forbidden selection, critical arguments, trusted-context injection, and trajectory dependencies). Consolidating `get_order` does not reduce evaluation: L3 still verifies the order lookup arguments and `customer_id` injection, and L5 still verifies that payment, tracking, and return facts are reported accurately from the returned aggregate. The removed tools need no eval cases because they no longer exist as LLM-facing tools.
+
 ### 13.1 L1 example
 
 ```json
@@ -1059,7 +1075,7 @@ Evals are introduced incrementally instead of all at once:
   "expected": {
     "tools": {
       "required": ["search_policy"],
-      "forbidden": ["get_order_details", "propose_action", "execute_action"],
+      "forbidden": ["get_order", "propose_action", "execute_action"],
       "max_calls": 3
     }
   }
@@ -1075,7 +1091,7 @@ Evals are introduced incrementally instead of all at once:
   "session": {"customer_id": "CUST-10"},
   "world_state": "damaged_delivered_008.json",
   "expected": {
-    "arguments": {"get_order_details": {"order_id": "ORD-DAMAGED-008"}},
+    "arguments": {"get_order": {"order_id": "ORD-DAMAGED-008"}},
     "trusted_context": {
       "customer_id": "CUST-10",
       "source": "authenticated_session",
@@ -1088,7 +1104,7 @@ Evals are introduced incrementally instead of all at once:
 ### 13.4 L4 trajectory
 
 ```text
-get_order_details ─────▶ calculate_refund_amount ─┐
+get_order ─────────────▶ calculate_refund_amount ─┐
 search_policy ─────────────────────────────────────┼──▶ propose_action
                                                   ┘
 propose_action ──▶ ActionAuthorizationService
@@ -1335,8 +1351,8 @@ Implement phases on separate feature branches. Do not ask a coding agent to buil
 | 2 | `feature/p2-seed` | `generate_seed.py`, synthetic policy corpus, `golden_scenarios.yaml`, eval world-state fixtures | Seed loads into a fresh (newly migrated/reset) database; every golden scenario ID exists with expected state |
 | 3 | `feature/p3-actions` | `ActionAuthorizationService`, `ApprovalService`, **approval API endpoints**, `ActionExecutionService`, provider simulation, idempotency, reconciliation | All non-agent integration scenarios in Section 11.2 pass, including approval endpoints |
 | 4 | `feature/p4-rag` | Policy chunking, embeddings, hybrid retrieval, RAG benchmark | `policy_retrieval_recall_at_5 >= 0.95` on the RAG set |
-| 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, all 15 tools | Tool permission unit tests pass; trusted args injected and recorded separately |
-| 6 | `feature/p6-agents` | `AgentRuntime` + Gemini adapter + provider-contract suite; Triage, orchestrator, five agents; **`POST /chat`**, `GET /cases/{id}`; **basic tracing**; **minimal harness + ~20 L1/L2 cases** | Damaged-refund flow works end to end with stubbed and real LLM; starter evals run |
+| 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, the 9-tool LLM-facing catalog (Section 7.2) | Tool permission unit tests pass for all 9 tools; trusted args injected and recorded separately; every tool has a `ToolSpec` with allowed agents, side-effect class, auth/approval requirements, and critical args; tool-call records capture agent, tool, LLM-supplied args, injected args, permission decision, result/error, and sequence/timing |
+| 6 | `feature/p6-agents` | `AgentRuntime` + Gemini adapter + provider-contract suite; Triage, orchestrator, five agents using the Phase 5 9-tool catalog; **`POST /chat`**, `GET /cases/{id}`; **basic tracing**; **minimal harness + ~20 L1/L2 cases** | Damaged-refund flow works end to end with stubbed and real LLM; starter evals run |
 | 7 | `feature/p7-tracing` | Phoenix + OpenTelemetry/OpenInference export, full span tree, version metadata | One run shows the complete span tree in Phoenix with all Section 17 metadata |
 | 8 | `feature/p8-evals` | Full L1-L5 + Safety evaluators, datasets, dev/held-out split, reports | `pytest evals/` produces a per-layer report |
 | 9 | `feature/p9-ci-gates` | `gates.yaml`, GitHub Actions eval gates + baseline; **deterministic gates block, judge gates report only** | A deliberately weakened prompt is blocked by CI |
@@ -1361,7 +1377,7 @@ Run each sub-step in its own Copilot Agent session and its own PR into the phase
 
 Total: 12 phases, about 16 Copilot Agent sessions.
 
-Optional: if an earlier demo is preferred, build a thin tracking slice (Triage → Order Agent → `get_tracking_status`) right after Phase 2, then continue with Phase 3.
+Optional: if an earlier demo is preferred, build a thin tracking slice (Triage → Order Agent → `get_order`) right after Phase 2, then continue with Phase 3.
 
 ### 22.3 Per-phase workflow
 

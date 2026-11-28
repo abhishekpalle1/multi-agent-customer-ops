@@ -8,16 +8,16 @@ requires the exclusive test-database lock and empty policy-corpus tables, and tr
 in a ``finally`` block.
 """
 
-import asyncio
 from collections.abc import Iterator
 
 import pytest
+from policy_world import ingest_policy_world
 from sqlalchemy import Connection, Engine, text
 
 from support_ops.db.repositories.policy_corpus import corpus_counts
 from support_ops.rag.corpus import PolicyCorpus, load_corpus
 from support_ops.rag.embeddings import FakeEmbeddingProvider
-from support_ops.rag.ingestion import IngestReport, ingest_on_connection
+from support_ops.rag.ingestion import IngestReport
 from support_ops.rag.service import PolicyRetrievalService, shared_connection
 from support_ops.services.clock import FixedClock
 from support_ops.synthetic.dataset_config import SCENARIO_ANCHOR
@@ -44,7 +44,7 @@ def policy_world(
     transaction = connection.begin()
     try:
         connection.execute(text("SET LOCAL lock_timeout = '30s'"))
-        report = asyncio.run(ingest_on_connection(connection, corpus, fake))
+        report = ingest_policy_world(connection, corpus, fake)
         yield connection, report
     finally:
         transaction.rollback()

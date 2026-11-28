@@ -108,5 +108,11 @@ def get_summary(session: Session, approval_id: str) -> ApprovalSummary | None:
     return _summary(row) if row is not None else None
 
 
+def get_approval_status_for_action(session: Session, action_id: str) -> ApprovalStatus | None:
+    return session.execute(
+        select(Approval.status).where(Approval.action_id == action_id)
+    ).scalar_one_or_none()
+
+
 def _summary(row: object) -> ApprovalSummary:
     return ApprovalSummary.model_validate(row, from_attributes=True)

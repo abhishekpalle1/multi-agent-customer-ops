@@ -49,6 +49,19 @@ def lock_owned_order(session: Session, *, customer_id: str, order_id: str) -> Or
     return _scope(session, row.order_id, row.customer_id)
 
 
+def get_owned_order_scope(
+    session: Session, *, customer_id: str, order_id: str
+) -> OrderScope | None:
+    row = session.execute(
+        select(Order.order_id, Order.customer_id).where(
+            Order.order_id == order_id, Order.customer_id == customer_id
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return _scope(session, row.order_id, row.customer_id)
+
+
 def lock_order(session: Session, order_id: str) -> OrderScope:
     """Lock an order already reached through a stored, customer-scoped action."""
     row = session.execute(

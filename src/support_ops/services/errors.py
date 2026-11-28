@@ -9,6 +9,14 @@ class ActionNotFoundError(ServiceError):
     """The action does not exist or is not visible to the caller (indistinguishable)."""
 
 
+class OrderNotFoundError(ServiceError):
+    """The order does not exist or is not visible to the caller (indistinguishable)."""
+
+
+class CaseNotFoundError(ServiceError):
+    """The case does not exist or is not visible to the caller (indistinguishable)."""
+
+
 class ApprovalNotFoundError(ServiceError):
     """The approval task does not exist."""
 
@@ -19,3 +27,7 @@ class ApprovalForbiddenError(ServiceError):
 
 class ApprovalConflictError(ServiceError):
     """The approval was already decided, or its action is no longer awaiting approval."""
+
+
+class EscalationRejectedError(ServiceError):
+    """Escalation cannot be applied to the selected case context."""
