@@ -1,7 +1,7 @@
 """PostgreSQL persistence schema (SQLAlchemy 2.0 typed declarative mappings).
 
 ORM rows here map persistent state; they do not replace the Pydantic domain contracts, and
-nothing in this module authorizes or executes anything. Migrations ``0002`` and ``0003`` are
+nothing in this module authorizes or executes anything. Migrations ``0002``-``0004`` are
 the authoritative DDL; an integration test asserts this metadata and the migrated database do
 not drift apart.
 
@@ -40,6 +40,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     Enum,
@@ -56,9 +57,10 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from support_ops.db.vector import MAX_VECTOR_DIMENSION, Vector
 from support_ops.domain.enums import (
     ActionStatus,
     ActionType,
@@ -70,6 +72,7 @@ from support_ops.domain.enums import (
     ExecutionFailureCode,
     OrderStatus,
     PaymentStatus,
+    PolicyChunkKind,
     ProviderDiagnostic,
     ProviderOperation,
     ReplacementStatus,
@@ -745,7 +748,21 @@ class OutboxEvent(Base):
     published_at: Mapped[datetime | None] = mapped_column(_tstz())
 
 
-# --- Policy corpus (Phase 4 adds embeddings, tsvector, and ANN indexes) -----------------
+# --- Policy corpus (Phase 4: retrieval metadata, lexical search, embeddings) -----------
+#
+# Policy prose is retrieval evidence only; the executable policy engine stays
+# authoritative. Ingested rows are immutable (``0004`` triggers reject row UPDATE/DELETE):
+# corrections are new policy versions. Embeddings live in their own table keyed by
+# (chunk, model, dimension), so the same immutable chunk can carry several benchmarked
+# embedding configurations; the ``vector`` column is intentionally dimension-free and a
+# CHECK ties each row's length to ``embedding_dimension``.
+
+POLICY_SEARCH_VECTOR_SQL: Final = (
+    "setweight(to_tsvector('english'::regconfig, heading), 'A') || "
+    "setweight(to_tsvector('english'::regconfig, content), 'B')"
+)
+_RULE_SECTION_ID_REGEX = "^[A-Z]{2,5}-[0-9]+([.][0-9]+)+$"
+_FAMILY_ID_REGEX = "^[A-Z]{2,5}-[0-9]+$"
 
 
 class PolicyDoc(_CreatedAt, Base):
@@ -762,6 +779,8 @@ class PolicyDoc(_CreatedAt, Base):
             "effective_until IS NULL OR effective_until > effective_from",
             name="effective_window_valid",
         ),
+        _not_blank("ruleset_version"),
+        Index("ix_policy_docs_policy_key_effective_from", "policy_key", "effective_from"),
     )
 
     policy_doc_id: Mapped[str] = mapped_column(_id(), primary_key=True)
@@ -772,6 +791,8 @@ class PolicyDoc(_CreatedAt, Base):
     content_sha256: Mapped[str] = mapped_column(String(64))
     effective_from: Mapped[datetime] = mapped_column(_tstz())
     effective_until: Mapped[datetime | None] = mapped_column(_tstz())
+    ruleset_version: Mapped[str] = mapped_column(String(64))
+    synthetic: Mapped[bool] = mapped_column(Boolean)
 
     chunks: Mapped[list["PolicyChunk"]] = relationship(
         back_populates="doc", cascade="all, delete-orphan", passive_deletes=True
@@ -788,22 +809,82 @@ class PolicyChunk(_CreatedAt, Base):
         _not_blank("heading"),
         _not_blank("content"),
         CheckConstraint(f"content_sha256 ~ '{_SHA256_REGEX}'", name="content_sha256_format"),
+        UniqueConstraint(
+            "policy_doc_id", "section_id", "section_part", postgresql_nulls_not_distinct=True
+        ),
+        CheckConstraint(f"family_id ~ '{_FAMILY_ID_REGEX}'", name="family_id_format"),
+        CheckConstraint(
+            f"section_id IS NULL OR section_id ~ '{_RULE_SECTION_ID_REGEX}'",
+            name="section_id_format",
+        ),
+        CheckConstraint(
+            "(chunk_kind = 'rule') = (section_id IS NOT NULL)", name="kind_matches_section"
+        ),
+        CheckConstraint(
+            "section_id IS NULL OR starts_with(section_id, family_id || '.')",
+            name="section_in_family",
+        ),
+        _non_negative("section_part"),
+        Index("ix_policy_chunks_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     chunk_id: Mapped[str] = mapped_column(_id(), primary_key=True)
     policy_doc_id: Mapped[str] = mapped_column(
         _id(), ForeignKey("policy_docs.policy_doc_id", ondelete="CASCADE"), index=True
     )
-    section_id: Mapped[str] = mapped_column(_id(), index=True)
+    section_id: Mapped[str | None] = mapped_column(_id(), index=True)
+    """Executable rule ID for ``rule`` chunks; NULL for ``overview`` chunks."""
     ordinal: Mapped[int] = mapped_column(Integer)
     heading: Mapped[str] = mapped_column(String(255))
     content: Mapped[str] = mapped_column(Text)
     content_sha256: Mapped[str] = mapped_column(String(64))
+    family_id: Mapped[str] = mapped_column(_id())
+    chunk_kind: Mapped[PolicyChunkKind] = mapped_column(
+        _enum(PolicyChunkKind, "chunk_kind", length=16)
+    )
+    section_part: Mapped[int] = mapped_column(Integer)
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR, Computed(POLICY_SEARCH_VECTOR_SQL, persisted=True)
+    )
 
     doc: Mapped[PolicyDoc] = relationship(back_populates="chunks")
 
 
+class PolicyChunkEmbedding(_CreatedAt, Base):
+    __tablename__ = "policy_chunk_embeddings"
+    __table_args__ = (
+        _not_blank("embedding_model"),
+        CheckConstraint(
+            f"embedding_dimension BETWEEN 1 AND {MAX_VECTOR_DIMENSION}",
+            name="embedding_dimension_range",
+        ),
+        CheckConstraint(
+            f"embedding_input_sha256 ~ '{_SHA256_REGEX}'", name="embedding_input_sha256_format"
+        ),
+        CheckConstraint(
+            "vector_dims(embedding) = embedding_dimension", name="embedding_matches_dimension"
+        ),
+        Index(
+            "ix_policy_chunk_embeddings_embedding_model_embedding_dimension",
+            "embedding_model",
+            "embedding_dimension",
+        ),
+    )
+
+    chunk_id: Mapped[str] = mapped_column(
+        _id(), ForeignKey("policy_chunks.chunk_id", ondelete="CASCADE"), primary_key=True
+    )
+    embedding_model: Mapped[str] = mapped_column(String(128), primary_key=True)
+    embedding_dimension: Mapped[int] = mapped_column(Integer, primary_key=True)
+    embedding_input_sha256: Mapped[str] = mapped_column(String(64))
+    """SHA-256 of the exact provider input text, so stale embeddings are detectable."""
+    embedding: Mapped[tuple[float, ...]] = mapped_column(Vector())
+
+
 DOMAIN_TABLES: Final = tuple(Base.metadata.sorted_tables)
-"""All Phase 1 tables in dependency order."""
+"""All mapped tables in dependency order."""
+
+POLICY_CORPUS_TABLES: Final = ("policy_docs", "policy_chunks", "policy_chunk_embeddings")
+"""Phase 4 policy-corpus tables, in foreign-key insert order."""
 
 REFUND_LEDGER_TABLES: Final = ("refunds", "refund_items")

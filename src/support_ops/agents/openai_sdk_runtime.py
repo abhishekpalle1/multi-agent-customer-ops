@@ -11,6 +11,8 @@ from agents import OpenAIChatCompletionsModel, set_tracing_disabled
 from openai import AsyncOpenAI
 
 from support_ops.config import Settings
+from support_ops.rag.config import GEMINI_EMBEDDING_BATCH_SIZE
+from support_ops.rag.embeddings import GeminiEmbeddingProvider
 
 
 class ProviderConfigError(RuntimeError):
@@ -63,3 +65,21 @@ async def create_embeddings(
         encoding_format="float",
     )
     return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
+
+
+def build_policy_embedding_provider(
+    settings: Settings,
+    *,
+    dimension: int,
+    batch_size: int = GEMINI_EMBEDDING_BATCH_SIZE,
+    client: AsyncOpenAI | None = None,
+) -> GeminiEmbeddingProvider:
+    """Phase 4 policy-retrieval embeddings with ``EMBEDDING_MODEL`` at ``dimension``."""
+    if not settings.embedding_model:
+        raise ProviderConfigError("EMBEDDING_MODEL is not set.")
+    return GeminiEmbeddingProvider(
+        client or build_gemini_client(settings),
+        model_id=settings.embedding_model,
+        dimension=dimension,
+        batch_size=batch_size,
+    )

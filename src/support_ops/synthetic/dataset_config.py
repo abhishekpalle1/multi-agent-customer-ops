@@ -20,10 +20,11 @@ SCENARIO_ANCHOR: Final = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 REQUIRED_SCHEMA_REVISION: Final = "0002_create_domain_schema"
 """Minimum schema for this dataset (recorded in the manifest)."""
 COMPATIBLE_SCHEMA_REVISIONS: Final = frozenset(
-    {REQUIRED_SCHEMA_REVISION, "0003_action_execution_controls"}
+    {REQUIRED_SCHEMA_REVISION, "0003_action_execution_controls", "0004_policy_retrieval"}
 )
 """Schema revisions the dataset can be seeded into. ``0003`` only adds Phase 3 action
-columns, indexes, and an audit-log trigger; no seeded table or column changed."""
+columns, indexes, and an audit-log trigger; ``0004`` only changes the policy-corpus tables.
+No seeded table or column changed."""
 MANIFEST_SCHEMA_VERSION: Final = 1
 EMAIL_DOMAIN: Final = "example.test"
 

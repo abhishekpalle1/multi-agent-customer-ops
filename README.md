@@ -4,7 +4,7 @@ Policy-grounded multi-agent orchestration for transaction-safe customer operatio
 The design is specified in [docs/architecture.md](docs/architecture.md); build status is
 tracked in [docs/progress.md](docs/progress.md).
 
-**Current phase: 3 (trusted facts, authorization, approval, deterministic execution).**
+**Current phase: 4 (policy RAG, vector-first retrieval, retrieval evaluation).**
 Phase 0 provides configuration, PostgreSQL + pgvector connectivity, Alembic, `GET /health`,
 the Gemini provider smoke test, and CI. Phase 1 adds the deterministic domain layer
 (`src/support_ops/domain/`: enums, Pydantic contracts, refund calculator, executable policy
@@ -15,7 +15,10 @@ and synthetic policy prose (`data/policies/`). Phase 3 adds deterministic action
 authorization, supervisor approval (with the `/approvals` API), execution through fake
 providers, idempotency, and reconciliation (`src/support_ops/services/`,
 `src/support_ops/providers/`, migration `0003_action_execution_controls`). No Phase 1-3
-behavior uses an LLM.
+behavior uses an LLM. Phase 4 adds policy-prose parsing, rule-aware chunking, embeddings,
+PostgreSQL full-text + pgvector retrieval (vector default, lexical and hybrid retained), and a retrieval evaluation
+(`src/support_ops/rag/`, migration `0004_policy_retrieval`); retrieved policy text is
+evidence only and never decides anything.
 
 ## Prerequisites
 
@@ -79,15 +82,16 @@ Safety rules:
 
 - Targets are named (`development`, `test`), never given as URLs. Logs show only a
   sanitized database identity hash.
-- The database must already be at a compatible schema (`0002_create_domain_schema` or
-  `0003_action_execution_controls`). Seeding never migrates.
+- The database must already be at a compatible schema (`0002_create_domain_schema`,
+  `0003_action_execution_controls`, or `0004_policy_retrieval`). Seeding never migrates.
 - `seed-*` inserts into empty tables in one transaction. If the database already holds this
   exact dataset, it is a verified no-op. Otherwise it refuses and changes nothing; once any
   Phase 3 operational row exists (cases, actions, approvals, audit log, outbox, returns,
   replacements), plain seeding always refuses rather than erasing it.
 - **`reset-seed-*` truncates every business and transactional table**: customers, orders,
   payments, refunds, cases, actions, approvals, returns, replacements, audit log, and
-  outbox. `policy_docs` and `policy_chunks` are kept.
+  outbox. The policy-corpus tables (`policy_docs`, `policy_chunks`,
+  `policy_chunk_embeddings`) are kept.
   - The truncate, the reseed, and the reconciliation happen in one transaction, so a failure
     keeps the previous data.
   - `reset-seed-dev` requires `APP_ENV=development` and `ALLOW_DEV_DATABASE_RESET=true`.
@@ -132,3 +136,59 @@ Verification (all included in `check`):
 | Phase 3 PostgreSQL integration tests (`TEST_DATABASE_URL`) | `uv run --locked pytest tests/integration/phase3` |
 | Including destructive concurrency and `0003` migration tests | set `APP_ENV=test` and `ALLOW_TEST_DATABASE_RESET=true` for that run only |
 | Check the committed Phase 3 expectations | `.\tasks.ps1 synthetic-validate` / `make synthetic-validate` |
+
+## Policy retrieval (Phase 4)
+
+`PolicyRetrievalService.retrieve(PolicyQuery)` returns structured, cited `PolicyEvidence`
+(`src/support_ops/rag/`). It is **evidence only**: no eligibility, authorization, amount,
+approval, or state decision is ever made from retrieved text; the executable
+`PolicyEngine` stays authoritative.
+
+- **Corpus:** `data/policies/*.md` are parsed deterministically (front matter, one `##
+  <RULE-ID> <heading>` section per executable rule) and validated against the executable
+  rule catalog (every rule has prose, every section is a known rule, ruleset versions agree).
+  Hashes use normalized text, so Windows (CRLF) and Linux checkouts hash identically.
+- **Chunks:** one `rule` chunk per section plus one `overview` chunk per document
+  introduction (no `section_id`; identified by its rule family such as `RFD-2`, which is not
+  an executable rule): 19 chunks for the 6 documents. IDs are deterministic, e.g.
+  `PCH-DAMAGED_ITEMS-V1-DMG-4.2-P0`.
+- **Versions:** each policy key is effective on `[effective_from, effective_until)`; a later
+  version takes over at its `effective_from`. Ingested versions are immutable (database
+  triggers reject UPDATE/DELETE); a changed file for an ingested version fails; corrections
+  are new versions.
+- **Retrieval:** exact rule-ID lookup (no embedding call), PostgreSQL full-text search
+  (`english`, OR-combined terms, `ts_rank`), exact cosine-distance pgvector scan (no ANN
+  index for the 19-chunk corpus), and hybrid Reciprocal Rank Fusion (k = 60). Production
+  natural-language retrieval defaults to vector search; lexical and hybrid remain implemented
+  and directly testable. Embeddings live in `policy_chunk_embeddings`, keyed by
+  (chunk, model, dimension).
+- **Embeddings:** `FakeEmbeddingProvider` (deterministic hashed bag-of-words, CI) and
+  `GeminiEmbeddingProvider` (`EMBEDDING_MODEL` through the OpenAI-compatible endpoint, built
+  only by `agents/openai_sdk_runtime.py`).
+- **Evaluation:** `data/golden/policy_retrieval_eval.json` (32 labelled queries; executable
+  rule relevance, overview relevance, and distractors kept separate). Metrics: Recall@1/3/5,
+  MRR, nDCG@5, distractor intrusions, exact lookup accuracy, and per-query failures.
+- **Evaluation-driven production choice:** hybrid retrieval was implemented and benchmarked
+  (equal-weight plus bounded weighted-RRF variants), but all tested hybrid variants stayed
+  below Recall@5 0.95 while vector@768 passed; production now defaults to exact lookup for
+  explicit rule IDs, otherwise vector retrieval at 768 dimensions.
+
+| Task | Windows | Linux / Codespaces | Touches |
+|---|---|---|---|
+| Parse + validate the corpus | `.\tasks.ps1 policy-parse` | `make policy-parse` | nothing |
+| Ingest (fake embeddings) into the test DB | `.\tasks.ps1 policy-ingest-test` | `make policy-ingest-test` | `TEST_DATABASE_URL` |
+| Ingest (Gemini) into the development DB | `.\tasks.ps1 policy-ingest-dev` | `make policy-ingest-dev` | `DATABASE_URL`, Gemini |
+| Read-only retrieval | `.\tasks.ps1 policy-retrieve "query"` | `make policy-retrieve Q="query"` | `DATABASE_URL`, Gemini |
+| Offline evaluation (fake, rolled back) | `.\tasks.ps1 policy-eval` | `make policy-eval` | `TEST_DATABASE_URL` |
+| Live evaluation of the selected dimension | `.\tasks.ps1 policy-eval-live` | `make policy-eval-live` | `TEST_DATABASE_URL`, Gemini |
+| Live embedding-contract probe | `.\tasks.ps1 policy-probe-live` | `make policy-probe-live` | Gemini |
+| Live benchmark of all candidate dimensions (artifact written only if a configuration is selected) | `.\tasks.ps1 policy-benchmark-live` | `make policy-benchmark-live` | `TEST_DATABASE_URL`, Gemini |
+
+- Development ingestion requires `APP_ENV=development`, Gemini embeddings, and a selected
+  production embedding dimension (`SELECTED_EMBEDDING_DIMENSION` in `rag/config.py`, set
+  only from the approved live benchmark). Fake embeddings are never ingested into
+  development. Re-running ingestion is a verified no-op.
+- Evaluations and benchmarks run against the test database inside a transaction that is
+  always rolled back. No command accepts a database URL.
+- `check`/`test` use only fake embeddings; live targets and `live_llm` tests are never part
+  of PR CI.

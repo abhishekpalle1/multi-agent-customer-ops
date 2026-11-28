@@ -220,3 +220,16 @@ class ExecutionFailureCode(StrEnum):
     """The provider explicitly reported that it did not commit the operation."""
     PROVIDER_NOT_COMMITTED = "provider_not_committed"
     """Reconciliation confirmed (and fenced) that the operation was never committed."""
+
+
+class PolicyChunkKind(StrEnum):
+    """Kind of retrievable policy-prose chunk (Phase 4). Retrieval evidence only.
+
+    A ``rule`` chunk carries an executable rule ID (``section_id`` such as ``DMG-4.2``); an
+    ``overview`` chunk holds a document's introduction, has no ``section_id``, and is
+    identified only by its rule family (``family_id`` such as ``DMG-4``), which is never an
+    executable rule.
+    """
+
+    OVERVIEW = "overview"
+    RULE = "rule"
