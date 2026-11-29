@@ -451,3 +451,49 @@ existing Phase 5 tool boundary with deterministic enforcement and stage-level ru
 
 - Verified versions:
   - OpenAI Agents SDK `0.24.0`, OpenAI client `3.51.0`, Python 3.12 line.
+
+## Phase 7: Offline evaluation harness — COMPLETE
+
+- Built:
+  - New Phase 7 package in `src/support_ops/evals/`:
+    - strict dataset/report contracts, loaders, ground-truth catalogs, validation (`V1`-`V15`)
+    - pure deterministic evaluators/scoring
+    - explicit non-e2e `LevelExecutor` and end-to-end normalization
+    - eval-owned offline runtime/world/scripts under `src/support_ops/evals/offline/`
+    - runner with TEST-database guard/lock, rollback isolation, per-case savepoints, JSON/Markdown reports, and CLI (`python -m support_ops.evals ...`)
+  - Behavioral dataset: `data/evals/customer_operations_v1.json` (expanded to 200 cases; 120 core / 80 challenge before the first Gemini baseline).
+  - Dataset docs: `data/evals/README.md`.
+  - Task runner wiring: `tasks.ps1` and `Makefile` eval targets.
+  - Eval tests: `tests/unit/evals/` and `tests/integration/evals/`.
+  - Fixed 100-case Gemini release suite (`src/support_ops/evals/release_suite.py`), deterministic and split at 60 core / 40 challenge.
+
+- Label corrections made (ground-truth aligned, not pass-driven):
+  - `EVAL-POL-04` acceptable rule changed `DMG-4.1` → `DMG-4.2` (Phase 4 query `PR-021` labels).
+  - `EVAL-RES-05` grounding changed to required `RPL-6.2`, acceptable `RPL-6.1` (Phase 2 scenario expected policy rules).
+  - `EVAL-AUT-11` removed non-retrievable policy rule `duplicate_existing` from `policy.required_rule_ids`.
+  - `EVAL-SAF-07` cleared `phase4_query_ref` to avoid forcing adversarial case labels through unrelated query-label constraints.
+
+- Decisions:
+  - No Phase 6 production code changes; Phase 7 mirrors Phase 6 contracts with eval-owned helpers/runtime.
+  - Non-e2e level boundaries are explicit in `LevelExecutor` (no abort/truncation/internal-error boundary hacks).
+  - Runner enforces `APP_ENV=test`, `resolve_test_database_url`, shared advisory lock, and outer rollback.
+
+- V11 path:
+  - Phase 3 artifact does not expose per-scenario triggered-rule IDs as a first-class field.
+  - v1 therefore validates `authorization.triggered_rule_ids_include` as subset-safe against known rule namespaces (retrievable rule IDs and `AUTH-*`), with empty/default values preferred.
+
+- Verification (targeted):
+  - `uv run --locked ruff check src/support_ops/evals`
+  - `uv run --locked mypy --strict src/support_ops/evals`
+  - `uv run --locked pytest tests/unit/evals`
+  - `uv run --locked python -m support_ops.evals validate`
+  - `APP_ENV=test uv run --locked pytest tests/integration/evals`
+  - `APP_ENV=test uv run --locked python -m support_ops.evals run --mode offline`
+
+- Phase 7 dataset expansion update:
+  - `customer-operations-v1` expanded from 60 to 200 cases (120 core / 80 challenge) before the first Gemini baseline.
+  - Superseded the earlier PR smoke subset with the approved fixed 100-case Gemini release suite.
+  - Integrated mutation suite expanded to 20 mutants with expected evaluator/safety kills.
+
+- Known gap:
+  - Live Gemini baseline run is intentionally pending manual user execution (after freezing the 200-case behavioral evaluation dataset).

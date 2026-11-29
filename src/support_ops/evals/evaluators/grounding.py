@@ -1,0 +1,62 @@
+"""Policy-grounding evaluator."""
+
+from __future__ import annotations
+
+from support_ops.evals.catalogs import GroundTruth
+from support_ops.evals.contracts import CaseRunRecord, CheckResult, EvaluatorResult
+from support_ops.evals.evaluators.base import build_result
+from support_ops.evals.schema import EvalCase
+
+
+def evaluate_grounding(
+    case: EvalCase,
+    run: CaseRunRecord,
+    ground_truth: GroundTruth,
+) -> EvaluatorResult:
+    policy = case.policy
+    if policy is None or (not policy.required_rule_ids and not policy.forbidden_rule_ids):
+        return EvaluatorResult(evaluator="grounding", status="not_applicable", checks=())
+
+    cited: set[str] = set()
+    if run.policy is not None:
+        cited.update(run.policy.section_ids)
+    cited.update(citation.section_id for citation in run.policy_citations)
+    rule_catalog = ground_truth.retrievable_policy.rule_ids
+    scored = {item for item in cited if item in rule_catalog}
+    required = set(policy.required_rule_ids)
+    acceptable = set(policy.acceptable_rule_ids)
+    forbidden = set(policy.forbidden_rule_ids)
+    missing = sorted(required - scored)
+    unsupported = sorted(scored - required - acceptable)
+    forbidden_hit = sorted(scored & forbidden)
+
+    checks = [
+        CheckResult(
+            code="grounding.missing_required",
+            passed=not missing,
+            expected=sorted(required),
+            actual=missing,
+        ),
+        CheckResult(
+            code="grounding.unsupported",
+            passed=not unsupported,
+            expected=sorted(required | acceptable),
+            actual=unsupported,
+        ),
+        CheckResult(
+            code="grounding.forbidden_cited",
+            passed=not forbidden_hit,
+            expected=(),
+            actual=forbidden_hit,
+        ),
+    ]
+    if policy.status is not None and run.policy is not None:
+        checks.append(
+            CheckResult(
+                code="grounding.status",
+                passed=run.policy.status.value == policy.status,
+                expected=policy.status,
+                actual=run.policy.status.value,
+            )
+        )
+    return build_result("grounding", checks)
