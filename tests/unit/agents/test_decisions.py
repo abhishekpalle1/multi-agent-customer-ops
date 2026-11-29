@@ -1,3 +1,6 @@
+import _orchestrator_harness as h
+import pytest
+
 from support_ops.agents.contracts import (
     CustomerIntent,
     OrderAgentResult,
@@ -10,6 +13,7 @@ from support_ops.agents.contracts import (
     RunOutcome,
 )
 from support_ops.agents.decisions import (
+    OutcomeEvidence,
     decide_outcome,
     merge_parallel,
     outcome_for_status,
@@ -18,7 +22,7 @@ from support_ops.agents.decisions import (
     verify_policy,
     verify_resolution,
 )
-from support_ops.domain.enums import ActionStatus
+from support_ops.domain.enums import ActionStatus, AuthorizationDecision
 
 
 def test_plan_route_table() -> None:
@@ -63,11 +67,87 @@ def test_merge_verify_and_outcome_mapping() -> None:
     )
     assert outcome_for_status(ActionStatus.SUCCEEDED) is RunOutcome.COMPLETED
 
-    decided = decide_outcome(
-        execution_status=None,
-        authorization_status=None,
-        escalation_captured=True,
-        stage_failed=False,
-        clarification_requested=False,
+    decided = decide_outcome(OutcomeEvidence(escalation_captured=True))
+    assert decided == (RunOutcome.ESCALATED, None)
+
+
+def test_merge_parallel_prefers_order_code_then_policy_code() -> None:
+    assert merge_parallel(RunErrorCode.MODEL_UNAVAILABLE, RunErrorCode.INTERNAL, None) == (
+        RunOutcome.INTERNAL_ERROR,
+        RunErrorCode.MODEL_UNAVAILABLE,
     )
-    assert decided is RunOutcome.ESCALATED
+    assert merge_parallel(None, RunErrorCode.TURN_LIMIT_EXCEEDED, None) == (
+        RunOutcome.INTERNAL_ERROR,
+        RunErrorCode.TURN_LIMIT_EXCEEDED,
+    )
+    not_found = OrderAgentResult(status=OrderLookupStatus.NOT_FOUND)
+    assert merge_parallel(None, None, not_found) == (RunOutcome.NEEDS_CLARIFICATION, None)
+
+
+_ALLOW = h.authorization()
+_DENY = h.authorization(decision=AuthorizationDecision.DENY, status=ActionStatus.DENIED)
+_PENDING = h.authorization(
+    decision=AuthorizationDecision.REQUIRES_APPROVAL,
+    status=ActionStatus.AWAITING_APPROVAL,
+    approval_id="APR-1",
+)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "expected"),
+    [
+        # 1. captured execution, then the status fallback for an admitted but lost execute
+        (
+            OutcomeEvidence(authorization=_ALLOW, execution_status=ActionStatus.FAILED),
+            (RunOutcome.EXECUTION_FAILED, None),
+        ),
+        (
+            OutcomeEvidence(
+                authorization=_ALLOW,
+                execute_admitted=True,
+                status_check=ActionStatus.SUCCEEDED,
+                run_error=RunErrorCode.MODEL_TIMEOUT,
+                escalation_captured=True,
+            ),
+            (RunOutcome.COMPLETED, None),
+        ),
+        (
+            OutcomeEvidence(authorization=_ALLOW, execute_admitted=True, status_check=None),
+            (RunOutcome.RECONCILIATION_REQUIRED, None),
+        ),
+        # 2. authorization
+        (OutcomeEvidence(authorization=_DENY), (RunOutcome.DENIED, None)),
+        (OutcomeEvidence(authorization=_PENDING), (RunOutcome.REQUIRES_APPROVAL, None)),
+        (
+            OutcomeEvidence(authorization=_ALLOW, escalation_captured=True),
+            (RunOutcome.ESCALATED, None),
+        ),
+        (
+            OutcomeEvidence(authorization=_ALLOW),
+            (RunOutcome.INTERNAL_ERROR, RunErrorCode.ACTION_NOT_EXECUTED),
+        ),
+        (
+            OutcomeEvidence(authorization=_ALLOW, run_error=RunErrorCode.MODEL_UNAVAILABLE),
+            (RunOutcome.INTERNAL_ERROR, RunErrorCode.MODEL_UNAVAILABLE),
+        ),
+        # 3-6. no action
+        (
+            OutcomeEvidence(escalation_captured=True, run_error=RunErrorCode.INTERNAL),
+            (RunOutcome.ESCALATED, None),
+        ),
+        (
+            OutcomeEvidence(run_error=RunErrorCode.UNVERIFIED_AGENT_OUTPUT),
+            (RunOutcome.INTERNAL_ERROR, RunErrorCode.UNVERIFIED_AGENT_OUTPUT),
+        ),
+        (OutcomeEvidence(stage_failed=True), (RunOutcome.INTERNAL_ERROR, RunErrorCode.INTERNAL)),
+        (
+            OutcomeEvidence(clarification_requested=True),
+            (RunOutcome.NEEDS_CLARIFICATION, None),
+        ),
+        (OutcomeEvidence(), (RunOutcome.COMPLETED, None)),
+    ],
+)
+def test_decide_outcome_precedence(
+    evidence: OutcomeEvidence, expected: tuple[RunOutcome, RunErrorCode | None]
+) -> None:
+    assert decide_outcome(evidence) == expected

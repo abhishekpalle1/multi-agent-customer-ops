@@ -15,7 +15,7 @@ import asyncio
 import pytest
 from sqlalchemy import Engine
 
-from support_ops.agents.openai_sdk_runtime import (
+from support_ops.agents.model_provider import (
     build_gemini_client,
     build_policy_embedding_provider,
 )

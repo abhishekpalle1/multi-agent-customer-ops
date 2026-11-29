@@ -1,4 +1,9 @@
-"""Adapter from Phase 5 ToolRegistry specs to Agents SDK FunctionTool objects."""
+"""Tool adapter: how the Agents SDK reaches the ``ToolRegistry``.
+
+Bridges SDK ``FunctionTool`` calls to the Phase 5 ``ToolRegistry`` through the stage's tool
+context, binding each tool to its trusted agent identity and reusing the registry's strict
+input schemas. SDK tools never call deterministic services directly.
+"""
 
 import json
 from typing import Any

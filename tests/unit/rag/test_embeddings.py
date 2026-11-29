@@ -12,7 +12,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from openai import AsyncOpenAI
 
-from support_ops.agents.openai_sdk_runtime import (
+from support_ops.agents.model_provider import (
     ProviderConfigError,
     build_policy_embedding_provider,
 )

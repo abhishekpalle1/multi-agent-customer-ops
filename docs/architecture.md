@@ -110,7 +110,7 @@ Implementation requirements:
 - Construct a custom `AsyncOpenAI` client with `GEMINI_API_KEY` and `GEMINI_OPENAI_BASE_URL`.
 - Wrap the selected Gemini model with `OpenAIChatCompletionsModel` or a small custom `ModelProvider` used by `Runner.run(..., run_config=...)`.
 - Do not add LiteLLM unless a later compatibility gap justifies it.
-- Centralize `AsyncOpenAI`, `OpenAIChatCompletionsModel`, and model-provider construction in `openai_sdk_runtime.py`; individual agent modules must not create provider clients directly.
+- Centralize `AsyncOpenAI`, `OpenAIChatCompletionsModel`, and model-provider construction in `model_provider.py`; individual agent modules must not create provider clients directly.
 - Keep the application dependent on `AgentRuntime`, so the framework/model adapter can be replaced without rewriting orchestration, services, tools, or evals.
 - Load API keys from environment variables or GitHub Actions secrets; never commit credentials.
 - Treat the OpenAI-compatibility layer as provider-specific: do not assume every OpenAI-only feature or setting is supported by Gemini.
@@ -859,17 +859,20 @@ multi-agent-customer-ops/
 │   │   ├── policy_tools.py
 │   │   ├── resolution_tools.py
 │   │   └── action_tools.py
-│   ├── agents/
+│   ├── agents/                     # final Phase 6 organization: Section 22.1
+│   │   ├── contracts.py
+│   │   ├── instructions.py
+│   │   ├── definitions.py
+│   │   ├── decisions.py
+│   │   ├── run_scope.py
+│   │   ├── tool_adapter.py
 │   │   ├── runtime.py
-│   │   ├── orchestrator.py
-│   │   ├── openai_sdk_runtime.py
-│   │   ├── triage.py
-│   │   ├── order_agent.py
-│   │   ├── policy_agent.py
-│   │   ├── resolution_agent.py
-│   │   ├── action_agent.py
-│   │   ├── guardrails.py
-│   │   └── prompts/
+│   │   ├── sdk_runtime.py
+│   │   ├── model_provider.py
+│   │   ├── rendering.py
+│   │   ├── stages.py
+│   │   ├── assembly.py
+│   │   └── orchestrator.py
 │   ├── tracing/
 │   └── worker/
 ├── tests/
@@ -1389,6 +1392,28 @@ Approved Phase 6 scope decisions:
   this baseline includes both the full 200-case benchmark and the fixed 100-case release subset.
 - Phase 11 runs periodic full 200-case Gemini evaluations, selected repeated sampling,
   production-derived cases, and online drift monitoring.
+
+Phase 6 module organization (corrective rewrite on `refactor/p6-orchestration`), all in
+`src/support_ops/agents/`:
+
+| Module | Question it answers | Responsibility |
+|---|---|---|
+| `contracts.py` | What are our contracts? | Strict typed boundaries between agents and orchestration: agent outputs, `StageRecord`, action/escalation/citation refs, `CustomerOperationResult` (shape and invariants only) |
+| `instructions.py` | What do the five agents know? | The five bounded instruction sets and their required boundary phrases; business rules stay out of prompts |
+| `definitions.py` | What agents, tools, and limits exist? | Five-agent topology: identity, instructions, output contract, permitted tools, turn limits, `OrchestrationLimits`, `validate_definitions` |
+| `runtime.py` | What does running an agent mean? | SDK-independent execution boundary: `AgentRuntime`, `StageRequest`, `StageRunResult`, `StageFailure` |
+| `sdk_runtime.py` | How does the Agents SDK implement that? | `AgentRuntime` on the OpenAI Agents SDK: reusable SDK agents, runner invocation, stable error mapping, SDK-observed model-request counts |
+| `model_provider.py` | How is Gemini/model infrastructure constructed? | The single provider-construction boundary: OpenAI-compatible Gemini client, chat model, embedding helpers, SDK provider configuration |
+| `tool_adapter.py` | How does the SDK reach the `ToolRegistry`? | SDK `FunctionTool` → stage tool context → `ToolRegistry`, with trusted agent binding and strict schemas; never calls services directly |
+| `run_scope.py` | What mutable state and safety constraints exist during one customer operation? | `OperationRunScope` (captured evidence, case/action binding, escalation provenance, named transitions), `StageToolContext` (budgets, per-stage lock), `RunToolGuard` |
+| `decisions.py` | What deterministic decisions do we make? | Pure routing, parallel merge, same-stage evidence verification, and the single `decide_outcome` precedence; no model, tool, provider, or database I/O |
+| `rendering.py` | What does each agent and the customer see? | Minimized stage inputs and deterministic customer messages (the information-exposure boundary) |
+| `stages.py` | How does one stage execute? | `StageRunner`: agent stages with timeout and error mapping, deterministic ESCALATION and ACTION_STATUS_CHECK stages, `StageRecord` construction |
+| `assembly.py` | How does captured authoritative evidence become the final result? | `ActionRef`, `EscalationRef`, `PolicyCitation`, and `CustomerOperationResult` from captured evidence only |
+| `orchestrator.py` | What runs, and in what order? | The deterministic workflow: Triage, routing, concurrent Order/Policy, Resolution, conditional Action, outcome, assembly; never raises except `CancelledError` |
+
+The Phase 7 `LevelExecutor` reuses `StageRunner`, the stage-input builders, `decisions.py`, and
+`assembly.py`; Phase 6 never imports `support_ops.evals`.
 
 ### 22.2 Sub-steps for large phases
 

@@ -1,6 +1,6 @@
 import pytest
 
-from support_ops.agents.openai_sdk_runtime import (
+from support_ops.agents.model_provider import (
     ProviderConfigError,
     build_chat_model,
     create_embeddings,

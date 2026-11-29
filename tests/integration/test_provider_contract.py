@@ -9,7 +9,7 @@ from agents import Agent, RunConfig, Runner
 from agents.strict_schema import ensure_strict_json_schema
 
 from support_ops.agents.contracts import RoutingDecision, StageName
-from support_ops.agents.openai_sdk_runtime import build_chat_model, configure_agents_sdk
+from support_ops.agents.model_provider import build_chat_model, configure_agents_sdk
 from support_ops.agents.run_scope import OperationRunScope
 from support_ops.agents.tool_adapter import build_function_tool
 from support_ops.config import Settings, get_settings

@@ -189,7 +189,7 @@ approval, or state decision is ever made from retrieved text; the executable
   (chunk, model, dimension).
 - **Embeddings:** `FakeEmbeddingProvider` (deterministic hashed bag-of-words, CI) and
   `GeminiEmbeddingProvider` (`EMBEDDING_MODEL` through the OpenAI-compatible endpoint, built
-  only by `agents/openai_sdk_runtime.py`).
+  only by `agents/model_provider.py`).
 - **Evaluation:** `data/golden/policy_retrieval_eval.json` (32 labelled queries; executable
   rule relevance, overview relevance, and distractors kept separate). Metrics: Recall@1/3/5,
   MRR, nDCG@5, distractor intrusions, exact lookup accuracy, and per-query failures.

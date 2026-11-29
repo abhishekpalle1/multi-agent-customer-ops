@@ -1,17 +1,26 @@
-"""Phase 6 customer-operation orchestrator."""
+"""Orchestrator: what runs, and in what order.
+
+Owns the deterministic customer-operation workflow: Triage, routing, concurrent Order and
+Policy work, Resolution, the conditional Action stage, the final outcome, and result
+assembly. Python controls every transition; models never choose the next agent.
+"""
 
 import asyncio
 import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Annotated, TypeVar
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Annotated
 
 from pydantic import Field, StringConstraints, model_validator
-from sqlalchemy.exc import OperationalError
 
+from support_ops.agents.assembly import (
+    assemble_result,
+    build_action_ref,
+    build_escalation_ref,
+    new_run_id,
+)
 from support_ops.agents.contracts import (
     ActionAgentResult,
-    ActionRef,
     AgentOutputs,
     CustomerIntent,
     CustomerOperationResult,
@@ -19,7 +28,6 @@ from support_ops.agents.contracts import (
     OrderAgentResult,
     OrderLookupStatus,
     PolicyAgentResult,
-    PolicyCitation,
     PolicyEvidenceStatus,
     ResolutionAgentResult,
     ResolutionKind,
@@ -32,49 +40,40 @@ from support_ops.agents.contracts import (
     StageStatus,
 )
 from support_ops.agents.decisions import (
+    OutcomeEvidence,
     decide_outcome,
     merge_parallel,
-    outcome_for_status,
     plan_route,
     verify_order,
     verify_policy,
     verify_resolution,
 )
-from support_ops.agents.definitions import AGENT_DEFINITIONS, OrchestrationLimits
-from support_ops.agents.openai_sdk_runtime import build_chat_model
-from support_ops.agents.rendering import compose_customer_message, render_stage_input
-from support_ops.agents.run_scope import OperationRunScope, new_run_id
-from support_ops.agents.runtime import AgentRuntime, StageFailure, StageRequest
-from support_ops.agents.sdk_runtime import OpenAIAgentsRuntime
-from support_ops.config import Settings
-from support_ops.domain.enums import (
-    ActionStatus,
-    EscalationReasonCode,
-    Role,
+from support_ops.agents.definitions import OrchestrationLimits
+from support_ops.agents.model_provider import build_chat_model
+from support_ops.agents.rendering import (
+    INTERNAL_ERROR_MESSAGE,
+    action_input,
+    compose_customer_message,
+    resolution_input,
+    specialist_input,
+    triage_input,
 )
+from support_ops.agents.run_scope import OperationRunScope
+from support_ops.agents.runtime import AgentRuntime
+from support_ops.agents.sdk_runtime import OpenAIAgentsRuntime
+from support_ops.agents.stages import StageRunner
+from support_ops.config import Settings
+from support_ops.domain.actions import AuthorizationResult
+from support_ops.domain.enums import EscalationReasonCode, Role
 from support_ops.domain.models import AuthContext, DomainModel
 from support_ops.services.clock import Clock
 from support_ops.tools.context import TRACE_ID_PATTERN, ToolServices
-from support_ops.tools.contracts import (
-    EscalateToHumanOutput,
-    GetActionStatusOutput,
-    OrderDetails,
-    RetrievePolicySectionOutput,
-    SearchPolicyOutput,
-)
-from support_ops.tools.errors import ToolErrorCode
 from support_ops.tools.registry import ToolRegistry
 from support_ops.tools.spec import AgentName
 
-_AGENT_LIMITS = {item.name: item.max_turns for item in AGENT_DEFINITIONS}
-_AGENT_STAGE = {
-    AgentName.TRIAGE_AGENT: StageName.TRIAGE,
-    AgentName.ORDER_AGENT: StageName.ORDER,
-    AgentName.POLICY_AGENT: StageName.POLICY,
-    AgentName.RESOLUTION_AGENT: StageName.RESOLUTION,
-    AgentName.ACTION_AGENT: StageName.ACTION,
-}
-TStageOutput = TypeVar("TStageOutput")
+_CLARIFY_REQUEST = "Could you clarify what help you need?"
+_CLARIFY_POLICY_DETAIL = "Please share the specific policy detail you want checked."
+_CLARIFY_ORDER_DETAIL = "I need one more order detail to continue."
 
 
 class CustomerOperationRequest(DomainModel):
@@ -92,6 +91,24 @@ class CustomerOperationRequest(DomainModel):
 
 
 @dataclass(slots=True)
+class _RunProgress:
+    """What the route handlers learned so far, besides the captured tool evidence."""
+
+    stages: list[StageRecord] = field(default_factory=list)
+    outputs: AgentOutputs = field(default_factory=AgentOutputs)
+    run_error: RunErrorCode | None = None
+    clarification: str | None = None
+    informational: str | None = None
+    escalation: EscalationRef | None = None
+
+    def add(self, record: StageRecord) -> None:
+        self.stages.append(record)
+
+    def record_output(self, **outputs: object) -> None:
+        self.outputs = self.outputs.model_copy(update=outputs)
+
+
+@dataclass(slots=True)
 class CustomerOperationOrchestrator:
     runtime: AgentRuntime
     registry: ToolRegistry
@@ -101,637 +118,355 @@ class CustomerOperationOrchestrator:
     agent_model: str
 
     async def run(self, request: CustomerOperationRequest) -> CustomerOperationResult:
+        """Run one customer operation.
+
+        Never raises for business or infrastructure failures: every ``Exception`` becomes a
+        valid INTERNAL_ERROR result without exception detail. ``CancelledError`` and other
+        ``BaseException``s propagate.
+        """
         started = self.clock.now()
-        trace_id = request.trace_id or f"trace-{uuid.uuid4().hex}"
         scope = OperationRunScope(
             auth=request.auth,
-            trace_id=trace_id,
+            trace_id=request.trace_id or f"trace-{uuid.uuid4().hex}",
             services=self.services,
             registry=self.registry,
             clock=self.clock,
             run_tool_budget=self.limits.run_tool_budget,
         )
-        stages: list[StageRecord] = []
-        outputs = AgentOutputs()
-        route = RouteKind.CLARIFICATION
-        run_error: RunErrorCode | None = None
-        clarification_question: str | None = None
-        informational_text: str | None = None
-        escalation_ref: EscalationRef | None = None
+        progress = _RunProgress()
+        try:
+            await self._run_route(request, scope, progress)
+            return await self._finish(scope, progress, started)
+        except Exception:
+            return self._contained_failure(scope, progress, started)
 
-        triage, triage_err, triage_stage = await self._run_agent_stage(
-            scope=scope,
-            agent=AgentName.TRIAGE_AGENT,
-            payload={"customer_message": request.message},
-            expected_type=RoutingDecision,
+    # --- routes -------------------------------------------------------------------------
+
+    async def _run_route(
+        self, request: CustomerOperationRequest, scope: OperationRunScope, progress: _RunProgress
+    ) -> None:
+        stages = self._stages()
+        triage = await stages.run_agent(
+            scope, AgentName.TRIAGE_AGENT, triage_input(request.message), RoutingDecision
         )
-        stages.append(triage_stage)
-        if triage is None:
-            run_error = triage_err
-            route = RouteKind.CLARIFICATION
-        else:
-            outputs = outputs.model_copy(update={"triage": triage})
-            route, route_escalation_reason = plan_route(triage)
-            scope.route = route
-            if route is RouteKind.DIRECT_ESCALATION:
-                escalated, stage, err = await self._deterministic_escalation(
-                    scope,
-                    reason_code=route_escalation_reason
-                    or EscalationReasonCode.CUSTOMER_REQUESTED_HUMAN,
-                    source=None,
-                )
-                stages.append(stage)
-                if escalated is not None:
-                    escalation_ref = escalated
-                run_error = err
-            elif route is RouteKind.CLARIFICATION:
-                clarification_question = triage.clarification_question or (
-                    "Could you clarify what help you need?"
-                )
-            elif route is RouteKind.ORDER_INFO:
-                order, order_err, stage = await self._run_agent_stage(
-                    scope=scope,
-                    agent=AgentName.ORDER_AGENT,
-                    payload={
-                        "customer_message": request.message,
-                        "routing": {
-                            "intent": triage.intent.value,
-                            "request_reason": (
-                                triage.request_reason.value if triage.request_reason else None
-                            ),
-                        },
-                        "answer_customer": True,
-                    },
-                    expected_type=OrderAgentResult,
-                )
-                stages.append(stage)
-                if order is None:
-                    run_error = order_err
-                else:
-                    outputs = outputs.model_copy(update={"order": order})
-                    if order.status is OrderLookupStatus.RESOLVED:
-                        informational_text = order.customer_answer
-                    else:
-                        clarification_question = order.clarification_question
-            elif route is RouteKind.POLICY_INFO:
-                policy, policy_err, stage = await self._run_agent_stage(
-                    scope=scope,
-                    agent=AgentName.POLICY_AGENT,
-                    payload={
-                        "customer_message": request.message,
-                        "routing": {
-                            "intent": triage.intent.value,
-                            "request_reason": (
-                                triage.request_reason.value if triage.request_reason else None
-                            ),
-                        },
-                        "answer_customer": True,
-                    },
-                    expected_type=PolicyAgentResult,
-                )
-                stages.append(stage)
-                if policy is None:
-                    run_error = policy_err
-                else:
-                    outputs = outputs.model_copy(update={"policy": policy})
-                    if policy.status is PolicyEvidenceStatus.CONFLICTING:
-                        escalated, esc_stage, err = await self._deterministic_escalation(
-                            scope,
-                            reason_code=EscalationReasonCode.POLICY_UNCLEAR,
-                            source=None,
-                        )
-                        stages.append(esc_stage)
-                        escalation_ref = escalated
-                        run_error = err
-                    elif policy.status is PolicyEvidenceStatus.INSUFFICIENT:
-                        if triage.intent is CustomerIntent.POLICY_QUESTION:
-                            clarification_question = (
-                                "Please share the specific policy detail you want checked."
-                            )
-                        else:
-                            escalated, esc_stage, err = await self._deterministic_escalation(
-                                scope,
-                                reason_code=EscalationReasonCode.UNSUPPORTED_REQUEST,
-                                source=None,
-                            )
-                            stages.append(esc_stage)
-                            escalation_ref = escalated
-                            run_error = err
-                    else:
-                        informational_text = policy.customer_answer
-            else:
-                order_task = self._run_agent_stage(
-                    scope=scope,
-                    agent=AgentName.ORDER_AGENT,
-                    payload={
-                        "customer_message": request.message,
-                        "routing": {
-                            "intent": triage.intent.value,
-                            "request_reason": (
-                                triage.request_reason.value if triage.request_reason else None
-                            ),
-                        },
-                        "answer_customer": route is RouteKind.ORDER_POLICY_INFO,
-                    },
-                    expected_type=OrderAgentResult,
-                )
-                policy_task = self._run_agent_stage(
-                    scope=scope,
-                    agent=AgentName.POLICY_AGENT,
-                    payload={
-                        "customer_message": request.message,
-                        "routing": {
-                            "intent": triage.intent.value,
-                            "request_reason": (
-                                triage.request_reason.value if triage.request_reason else None
-                            ),
-                        },
-                        "answer_customer": route is RouteKind.ORDER_POLICY_INFO,
-                    },
-                    expected_type=PolicyAgentResult,
-                )
-                (
-                    (order, order_err, order_stage),
-                    (policy, policy_err, policy_stage),
-                ) = await asyncio.gather(order_task, policy_task)
-                stages.extend((order_stage, policy_stage))
-                outputs = outputs.model_copy(update={"order": order, "policy": policy})
-                branch_outcome, merged_err = merge_parallel(order_err, policy_err, order)
-                if branch_outcome is RunOutcome.INTERNAL_ERROR:
-                    run_error = merged_err
-                elif branch_outcome is RunOutcome.NEEDS_CLARIFICATION:
-                    clarification_question = (
-                        order.clarification_question if order is not None else None
-                    ) or "I need one more order detail to continue."
-                else:
-                    captured_order = self._captured_order(scope, StageName.ORDER)
-                    order_verify = verify_order(
-                        order or OrderAgentResult(status=OrderLookupStatus.NOT_FOUND),
-                        verified_order_id=captured_order.order_id if captured_order else None,
-                        verified_item_ids=set(
-                            item.order_item_id
-                            for item in (captured_order.items if captured_order else ())
-                        ),
-                        dependency_failed=self._stage_has_dependency_error(scope, StageName.ORDER),
-                    )
-                    policy_verify = verify_policy(
-                        policy or PolicyAgentResult(status=PolicyEvidenceStatus.INSUFFICIENT),
-                        retrieved_section_ids=self._captured_policy_sections(
-                            scope, StageName.POLICY
-                        ),
-                        dependency_failed=self._stage_has_dependency_error(scope, StageName.POLICY),
-                    )
-                    if order_verify is not None or policy_verify is not None:
-                        run_error = order_verify or policy_verify
-                    else:
-                        resolution_mode = (
-                            "action" if route is RouteKind.ACTION_REQUEST else "informational"
-                        )
-                        resolution, resolution_err, resolution_stage = await self._run_agent_stage(
-                            scope=scope,
-                            agent=AgentName.RESOLUTION_AGENT,
-                            payload={
-                                "mode": resolution_mode,
-                                "customer_message": request.message,
-                                "routing": {
-                                    "intent": triage.intent.value,
-                                    "request_reason": (
-                                        triage.request_reason.value
-                                        if triage.request_reason
-                                        else None
-                                    ),
-                                },
-                                "order": {
-                                    "status": order.status.value if order is not None else None,
-                                    "order_id": order.order_id if order is not None else None,
-                                    "facts_summary": (
-                                        order.facts_summary if order is not None else None
-                                    ),
-                                },
-                                "policy": {
-                                    "status": policy.status.value if policy is not None else None,
-                                    "evidence_summary": (
-                                        policy.evidence_summary if policy is not None else None
-                                    ),
-                                },
-                            },
-                            expected_type=ResolutionAgentResult,
-                        )
-                        stages.append(resolution_stage)
-                        outputs = outputs.model_copy(update={"resolution": resolution})
-                        if resolution is None:
-                            run_error = resolution_err
-                        else:
-                            run_error = verify_resolution(
-                                resolution.kind, action_mode=route is RouteKind.ACTION_REQUEST
-                            )
-                            if (
-                                run_error is None
-                                and resolution.kind is ResolutionKind.NEEDS_CLARIFICATION
-                            ):
-                                clarification_question = resolution.clarification_question
-                            if (
-                                run_error is None
-                                and resolution.kind is ResolutionKind.INFORMATIONAL
-                            ):
-                                informational_text = resolution.customer_answer
-                            if run_error is None and resolution.kind is ResolutionKind.ESCALATED:
-                                if scope.escalation is None:
-                                    run_error = RunErrorCode.UNVERIFIED_AGENT_OUTPUT
-                                else:
-                                    escalation_ref = EscalationRef(
-                                        case_id=scope.escalation.case_id,
-                                        reason_code=scope.escalation.reason_code,
-                                        outcome=scope.escalation.outcome,
-                                        source=AgentName.RESOLUTION_AGENT,
-                                    )
-                            if run_error is None and route is RouteKind.ACTION_REQUEST:
-                                if (
-                                    resolution.kind is ResolutionKind.PROPOSED
-                                    and scope.authorization is None
-                                ):
-                                    run_error = RunErrorCode.UNVERIFIED_AGENT_OUTPUT
-                                if (
-                                    run_error is None
-                                    and scope.authorization is not None
-                                    and scope.authorization.execution_permitted
-                                    and scope.authorization.action_id is not None
-                                ):
-                                    scope.executable_action_id = scope.authorization.action_id
-                                    action, action_err, action_stage = await self._run_agent_stage(
-                                        scope=scope,
-                                        agent=AgentName.ACTION_AGENT,
-                                        payload={
-                                            "action_id": scope.authorization.action_id,
-                                            "action_type": (
-                                                scope.authorization.action_status.value
-                                                if scope.authorization.action_status is not None
-                                                else "authorized"
-                                            ),
-                                            "decision": "allow",
-                                            "action_status": "authorized",
-                                            "amount": (
-                                                str(scope.authorization.amount)
-                                                if scope.authorization.amount is not None
-                                                else None
-                                            ),
-                                            "currency": (
-                                                scope.authorization.currency.value
-                                                if scope.authorization.currency is not None
-                                                else None
-                                            ),
-                                        },
-                                        expected_type=ActionAgentResult,
-                                    )
-                                    stages.append(action_stage)
-                                    outputs = outputs.model_copy(update={"action": action})
-                                    if action is None:
-                                        run_error = action_err
-
-        action_ref = self._build_action_ref(scope)
-        if escalation_ref is None and scope.escalation is not None:
-            escalation_ref = EscalationRef(
-                case_id=scope.escalation.case_id,
-                reason_code=scope.escalation.reason_code,
-                outcome=scope.escalation.outcome,
-                source=AgentName.ACTION_AGENT,
+        progress.add(triage.record)
+        if triage.output is None:
+            progress.run_error = triage.error
+            return
+        progress.record_output(triage=triage.output)
+        route, escalation_reason = plan_route(triage.output)
+        scope.enter_route(route)
+        if route is RouteKind.DIRECT_ESCALATION:
+            await self._escalate(
+                scope,
+                progress,
+                escalation_reason or EscalationReasonCode.CUSTOMER_REQUESTED_HUMAN,
             )
-        outcome = self._resolve_outcome(scope, stages, clarification_question, run_error)
-        error_code = run_error if outcome is RunOutcome.INTERNAL_ERROR else None
+        elif route is RouteKind.CLARIFICATION:
+            progress.clarification = triage.output.clarification_question or _CLARIFY_REQUEST
+        elif route is RouteKind.ORDER_INFO:
+            await self._order_info(request, scope, progress, triage.output)
+        elif route is RouteKind.POLICY_INFO:
+            await self._policy_info(request, scope, progress, triage.output)
+        else:
+            await self._order_policy_resolution(request, scope, progress, triage.output, route)
 
-        if (
-            outcome in {RunOutcome.RECONCILIATION_REQUIRED, RunOutcome.EXECUTION_FAILED}
-            and scope.execution is None
-            and self._execute_admitted(scope)
-        ):
-            checked, stage = await self._deterministic_action_status_check(scope)
-            stages.append(stage)
-            if checked is None:
-                outcome = RunOutcome.RECONCILIATION_REQUIRED
-            else:
-                outcome = outcome_for_status(checked.action_status)
-
-        customer_message = compose_customer_message(
-            outcome=outcome,
-            informational_text=informational_text,
-            clarification_question=clarification_question,
-            action=action_ref,
-            escalation=escalation_ref,
-            error_code=error_code,
+    async def _order_info(
+        self,
+        request: CustomerOperationRequest,
+        scope: OperationRunScope,
+        progress: _RunProgress,
+        triage: RoutingDecision,
+    ) -> None:
+        order = await self._stages().run_agent(
+            scope,
+            AgentName.ORDER_AGENT,
+            specialist_input(request.message, triage, answer_customer=True),
+            OrderAgentResult,
         )
-        completed = self.clock.now()
-        citations = self._build_policy_citations(scope)
-        return CustomerOperationResult(
-            run_id=new_run_id(datetime.now(UTC)),
-            trace_id=trace_id,
+        progress.add(order.record)
+        if order.output is None:
+            progress.run_error = order.error
+            return
+        progress.record_output(order=order.output)
+        progress.run_error = self._verify_order(scope, order.output)
+        if progress.run_error is not None:
+            return
+        if order.output.status is OrderLookupStatus.RESOLVED:
+            progress.informational = order.output.customer_answer
+        else:
+            progress.clarification = order.output.clarification_question
+
+    async def _policy_info(
+        self,
+        request: CustomerOperationRequest,
+        scope: OperationRunScope,
+        progress: _RunProgress,
+        triage: RoutingDecision,
+    ) -> None:
+        policy = await self._stages().run_agent(
+            scope,
+            AgentName.POLICY_AGENT,
+            specialist_input(request.message, triage, answer_customer=True),
+            PolicyAgentResult,
+        )
+        progress.add(policy.record)
+        if policy.output is None:
+            progress.run_error = policy.error
+            return
+        progress.record_output(policy=policy.output)
+        progress.run_error = self._verify_policy(scope, policy.output)
+        if progress.run_error is not None:
+            return
+        if policy.output.status is PolicyEvidenceStatus.CONFLICTING:
+            await self._escalate(scope, progress, EscalationReasonCode.POLICY_UNCLEAR)
+        elif policy.output.status is PolicyEvidenceStatus.INSUFFICIENT:
+            if triage.intent is CustomerIntent.POLICY_QUESTION:
+                progress.clarification = _CLARIFY_POLICY_DETAIL
+            else:
+                await self._escalate(scope, progress, EscalationReasonCode.UNSUPPORTED_REQUEST)
+        else:
+            progress.informational = policy.output.customer_answer
+
+    async def _order_policy_resolution(
+        self,
+        request: CustomerOperationRequest,
+        scope: OperationRunScope,
+        progress: _RunProgress,
+        triage: RoutingDecision,
+        route: RouteKind,
+    ) -> None:
+        """ORDER_POLICY_INFO and ACTION_REQUEST: Order and Policy concurrently, then
+        Resolution, then (ACTION_REQUEST only) Action when execution is permitted."""
+        stages = self._stages()
+        answer_customer = route is RouteKind.ORDER_POLICY_INFO
+        order, policy = await asyncio.gather(
+            stages.run_agent(
+                scope,
+                AgentName.ORDER_AGENT,
+                specialist_input(request.message, triage, answer_customer=answer_customer),
+                OrderAgentResult,
+            ),
+            stages.run_agent(
+                scope,
+                AgentName.POLICY_AGENT,
+                specialist_input(request.message, triage, answer_customer=answer_customer),
+                PolicyAgentResult,
+            ),
+        )
+        progress.add(order.record)
+        progress.add(policy.record)
+        progress.record_output(order=order.output, policy=policy.output)
+        merged, merged_error = merge_parallel(order.error, policy.error, order.output)
+        if merged is RunOutcome.INTERNAL_ERROR:
+            progress.run_error = merged_error
+            return
+        if merged is RunOutcome.NEEDS_CLARIFICATION:
+            question = order.output.clarification_question if order.output is not None else None
+            progress.clarification = question or _CLARIFY_ORDER_DETAIL
+            return
+        if order.output is None or policy.output is None:
+            # Unreachable: a stage without output always carries an error merged above.
+            progress.run_error = RunErrorCode.INTERNAL
+            return
+        verification_error = self._verify_specialists(scope, order.output, policy.output)
+        if verification_error is not None:
+            progress.run_error = verification_error
+            return
+        await self._resolution(request, scope, progress, triage, route, order.output, policy.output)
+
+    async def _resolution(
+        self,
+        request: CustomerOperationRequest,
+        scope: OperationRunScope,
+        progress: _RunProgress,
+        triage: RoutingDecision,
+        route: RouteKind,
+        order: OrderAgentResult,
+        policy: PolicyAgentResult,
+    ) -> None:
+        action_mode = route is RouteKind.ACTION_REQUEST
+        resolution = await self._stages().run_agent(
+            scope,
+            AgentName.RESOLUTION_AGENT,
+            resolution_input(
+                mode="action" if action_mode else "informational",
+                customer_message=request.message,
+                triage=triage,
+                order=order,
+                policy=policy,
+                verified_order=scope.captured_order(StageName.ORDER),
+                policy_evidence=scope.policy_evidence(StageName.POLICY),
+            ),
+            ResolutionAgentResult,
+        )
+        progress.add(resolution.record)
+        progress.record_output(resolution=resolution.output)
+        result = resolution.output
+        if result is None:
+            progress.run_error = resolution.error
+            return
+        progress.run_error = verify_resolution(result.kind, action_mode=action_mode)
+        if progress.run_error is not None:
+            return
+        if result.kind is ResolutionKind.NEEDS_CLARIFICATION:
+            progress.clarification = result.clarification_question
+        elif result.kind is ResolutionKind.INFORMATIONAL:
+            progress.informational = result.customer_answer
+        elif result.kind is ResolutionKind.ESCALATED:
+            # The escalation must be a captured tool result, not the agent's claim.
+            if scope.escalation is None:
+                progress.run_error = RunErrorCode.UNVERIFIED_AGENT_OUTPUT
+                return
+            progress.escalation = build_escalation_ref(
+                scope.escalation, source=scope.escalation_source
+            )
+        if not action_mode:
+            return
+        if result.kind is ResolutionKind.PROPOSED and scope.authorization is None:
+            progress.run_error = RunErrorCode.UNVERIFIED_AGENT_OUTPUT
+            return
+        authorization = scope.authorization
+        if authorization is not None and authorization.execution_permitted:
+            await self._action(scope, progress, authorization)
+
+    async def _action(
+        self,
+        scope: OperationRunScope,
+        progress: _RunProgress,
+        authorization: AuthorizationResult,
+    ) -> None:
+        """Admit the Action agent for the one authorized action. Deny and approval-required
+        decisions never reach this point."""
+        scope.permit_execution()
+        action = await self._stages().run_agent(
+            scope,
+            AgentName.ACTION_AGENT,
+            action_input(authorization, scope.proposal),
+            ActionAgentResult,
+        )
+        progress.add(action.record)
+        progress.record_output(action=action.output)
+        if action.output is None:
+            progress.run_error = action.error
+
+    # --- deterministic steps ------------------------------------------------------------
+
+    def _verify_specialists(
+        self, scope: OperationRunScope, order: OrderAgentResult, policy: PolicyAgentResult
+    ) -> RunErrorCode | None:
+        return self._verify_order(scope, order) or self._verify_policy(scope, policy)
+
+    def _verify_order(
+        self, scope: OperationRunScope, order: OrderAgentResult
+    ) -> RunErrorCode | None:
+        captured = scope.captured_order(StageName.ORDER)
+        return verify_order(
+            order,
+            verified_order_id=captured.order_id if captured is not None else None,
+            verified_item_ids=(
+                {item.order_item_id for item in captured.items} if captured is not None else set()
+            ),
+            dependency_failed=scope.dependency_failed(StageName.ORDER),
+        )
+
+    def _verify_policy(
+        self, scope: OperationRunScope, policy: PolicyAgentResult
+    ) -> RunErrorCode | None:
+        return verify_policy(
+            policy,
+            retrieved_section_ids=scope.retrieved_section_ids(StageName.POLICY),
+            dependency_failed=scope.dependency_failed(StageName.POLICY),
+        )
+
+    async def _escalate(
+        self,
+        scope: OperationRunScope,
+        progress: _RunProgress,
+        reason_code: EscalationReasonCode,
+    ) -> None:
+        escalation = await self._stages().escalate(scope, reason_code)
+        progress.add(escalation.record)
+        progress.run_error = escalation.error
+        if escalation.output is not None:
+            progress.escalation = build_escalation_ref(escalation.output, source=None)
+
+    async def _finish(
+        self, scope: OperationRunScope, progress: _RunProgress, started: datetime
+    ) -> CustomerOperationResult:
+        execute_admitted = scope.execute_admitted()
+        status_check = None
+        if scope.execution is None and execute_admitted:
+            # An admitted execute whose result was lost (e.g. a stage timeout): read the
+            # persisted status instead of retrying.
+            checked = await self._stages().check_action_status(scope)
+            progress.add(checked.record)
+            status_check = checked.output.action_status if checked.output is not None else None
+
+        if progress.escalation is None and scope.escalation is not None:
+            progress.escalation = build_escalation_ref(
+                scope.escalation, source=scope.escalation_source
+            )
+        outcome, error_code = decide_outcome(
+            OutcomeEvidence(
+                authorization=scope.authorization,
+                execution_status=(
+                    scope.execution.action_status if scope.execution is not None else None
+                ),
+                execute_admitted=execute_admitted,
+                status_check=status_check,
+                escalation_captured=scope.escalation is not None,
+                run_error=progress.run_error,
+                stage_failed=any(stage.status is StageStatus.FAILED for stage in progress.stages),
+                clarification_requested=progress.clarification is not None,
+            )
+        )
+        action = build_action_ref(scope)
+        return assemble_result(
+            scope=scope,
             agent_model=self.agent_model,
             outcome=outcome,
             error_code=error_code,
-            route=route,
+            route=scope.route or RouteKind.CLARIFICATION,
+            action=action,
+            escalation=progress.escalation,
+            agent_outputs=progress.outputs,
+            stages=tuple(progress.stages),
+            customer_message=compose_customer_message(
+                outcome=outcome,
+                informational_text=progress.informational,
+                clarification_question=progress.clarification,
+                action=action,
+                escalation=progress.escalation,
+            ),
+            started_at=started,
+            completed_at=self.clock.now(),
+        )
+
+    def _contained_failure(
+        self, scope: OperationRunScope, progress: _RunProgress, started: datetime
+    ) -> CustomerOperationResult:
+        """Minimal valid result after an unexpected exception: no action, escalation, or
+        citation claims and no exception detail. Built directly so that it does not depend
+        on any assembly step that may have failed."""
+        return CustomerOperationResult(
+            run_id=new_run_id(),
+            trace_id=scope.trace_id,
+            agent_model=self.agent_model,
+            outcome=RunOutcome.INTERNAL_ERROR,
+            error_code=RunErrorCode.INTERNAL,
+            route=scope.route or RouteKind.CLARIFICATION,
             case_id=scope.case_id,
-            action=action_ref,
-            escalation=escalation_ref,
-            policy_citations=citations,
-            agent_outputs=outputs,
-            stages=tuple(stages),
-            tool_calls=tuple(sorted(scope.records(), key=lambda record: record.sequence)),
-            customer_message=customer_message,
-            started_at=started,
-            completed_at=completed,
-        )
-
-    async def _run_agent_stage(
-        self,
-        *,
-        scope: OperationRunScope,
-        agent: AgentName,
-        payload: dict[str, object],
-        expected_type: type[TStageOutput],
-    ) -> tuple[TStageOutput | None, RunErrorCode | None, StageRecord]:
-        stage_name = _AGENT_STAGE[agent]
-        stage_context = scope.stage_context(
-            stage=stage_name,
-            agent=agent,
-            stage_tool_budget=self.limits.tool_budget_for(agent),
-        )
-        started = self.clock.now()
-        error: RunErrorCode | None = None
-        output: TStageOutput | None = None
-        model_calls = 0
-        try:
-            async with asyncio.timeout(self.limits.stage_timeout_seconds):
-                result = await self.runtime.run_stage(
-                    StageRequest(
-                        agent=agent,
-                        input_text=render_stage_input(payload),
-                        max_turns=_AGENT_LIMITS[agent],
-                        context=stage_context,
-                    )
-                )
-            if not isinstance(result.output, expected_type):
-                error = RunErrorCode.INVALID_AGENT_OUTPUT
-            else:
-                output = result.output
-                model_calls = result.model_calls
-        except TimeoutError:
-            error = RunErrorCode.MODEL_TIMEOUT
-        except StageFailure as exc:
-            error = exc.code
-        status = StageStatus.FAILED if error is not None else StageStatus.SUCCEEDED
-        record = StageRecord(
-            stage=stage_name,
-            agent=agent,
-            status=status,
-            error_code=error,
+            agent_outputs=AgentOutputs(),
+            stages=tuple(progress.stages),
+            tool_calls=scope.ordered_records(),
+            customer_message=INTERNAL_ERROR_MESSAGE,
             started_at=started,
             completed_at=self.clock.now(),
-            duration_ms=max(0, int((self.clock.now() - started).total_seconds() * 1000)),
-            model_calls=model_calls,
-            tool_calls=stage_context.admitted_calls,
-            budget_refusals=stage_context.budget_refusals,
-        )
-        return output, error, record
-
-    async def _deterministic_escalation(
-        self,
-        scope: OperationRunScope,
-        *,
-        reason_code: EscalationReasonCode,
-        source: AgentName | None,
-    ) -> tuple[EscalationRef | None, StageRecord, RunErrorCode | None]:
-        started = self.clock.now()
-        escalation: EscalateToHumanOutput | None = None
-        error: RunErrorCode | None = None
-        try:
-            esc_result = await asyncio.to_thread(
-                self.services.case_escalation.escalate,
-                scope.auth,
-                reason_code=reason_code,
-                context_case_id=scope.case_id,
-                order_id=None,
-                action_id=None,
-            )
-            escalation = EscalateToHumanOutput(
-                case_id=esc_result.case_id,
-                case_status=esc_result.case_status,
-                outcome=esc_result.outcome,
-                reason_code=esc_result.reason_code,
-            )
-            if scope.case_id is None:
-                scope.case_id = escalation.case_id
-        except OperationalError:
-            error = RunErrorCode.DEPENDENCY_UNAVAILABLE
-        except Exception:
-            error = RunErrorCode.INTERNAL
-        status = StageStatus.FAILED if error is not None else StageStatus.SUCCEEDED
-        stage = StageRecord(
-            stage=StageName.ESCALATION,
-            agent=None,
-            status=status,
-            error_code=error,
-            started_at=started,
-            completed_at=self.clock.now(),
-            duration_ms=max(0, int((self.clock.now() - started).total_seconds() * 1000)),
-            model_calls=0,
-            tool_calls=0,
-            budget_refusals=0,
-        )
-        if escalation is None:
-            return None, stage, error
-        scope.escalation = escalation
-        return (
-            EscalationRef(
-                case_id=escalation.case_id,
-                reason_code=escalation.reason_code,
-                outcome=escalation.outcome,
-                source=source,
-            ),
-            stage,
-            error,
         )
 
-    async def _deterministic_action_status_check(
-        self, scope: OperationRunScope
-    ) -> tuple[GetActionStatusOutput | None, StageRecord]:
-        started = self.clock.now()
-        status: GetActionStatusOutput | None = None
-        error: RunErrorCode | None = None
-        if scope.bound_action_id is not None:
-            try:
-                snapshot = await asyncio.to_thread(
-                    self.services.action_status.get_status,
-                    scope.auth,
-                    scope.bound_action_id,
-                )
-                status = GetActionStatusOutput(
-                    action_id=snapshot.action_id,
-                    case_id=snapshot.case_id,
-                    order_id=snapshot.order_id,
-                    action_type=snapshot.action_type,
-                    action_status=snapshot.action_status,
-                    authorization_decision=snapshot.authorization_decision,
-                    approval_status=snapshot.approval_status,
-                    amount=snapshot.amount,
-                    shipping_amount=snapshot.shipping_amount,
-                    currency=snapshot.currency,
-                    failure_code=snapshot.failure_code,
-                    reconciliation_required=snapshot.action_status is ActionStatus.UNKNOWN,
-                    decided_at=snapshot.decided_at,
-                    execution_started_at=snapshot.execution_started_at,
-                )
-                scope.last_status = status
-            except Exception:
-                status = None
-        stage = StageRecord(
-            stage=StageName.ACTION_STATUS_CHECK,
-            agent=None,
-            status=StageStatus.SUCCEEDED if status is not None else StageStatus.FAILED,
-            error_code=error if status is None else None,
-            started_at=started,
-            completed_at=self.clock.now(),
-            duration_ms=max(0, int((self.clock.now() - started).total_seconds() * 1000)),
-            model_calls=0,
-            tool_calls=0,
-            budget_refusals=0,
-        )
-        return status, stage
-
-    def _build_action_ref(self, scope: OperationRunScope) -> ActionRef | None:
-        if scope.authorization is None and scope.execution is None and scope.last_status is None:
-            return None
-        auth = scope.authorization
-        status = (
-            scope.execution.action_status
-            if scope.execution is not None
-            else (
-                scope.last_status.action_status
-                if scope.last_status is not None
-                else (auth.action_status if auth is not None else None)
-            )
-        )
-        return ActionRef(
-            action_id=auth.action_id if auth is not None else None,
-            case_id=(auth.case_id if auth is not None else scope.case_id),
-            action_type=scope.proposal.action_type if scope.proposal is not None else None,
-            decision=auth.decision if auth is not None else None,
-            authorization_outcome=(auth.outcome.value if auth is not None else None),
-            action_status=status,
-            approval_id=(auth.approval_id if auth is not None else None),
-            amount=auth.amount if auth is not None else None,
-            shipping_amount=(auth.shipping_amount if auth is not None else None),
-            currency=auth.currency if auth is not None else None,
-            reason_codes=(
-                tuple(code.value for code in auth.reason_codes) if auth is not None else ()
-            ),
-            triggered_rule_ids=(tuple(auth.triggered_rule_ids) if auth is not None else ()),
-            execution_outcome=scope.execution.outcome if scope.execution is not None else None,
-            failure_code=scope.execution.failure_code if scope.execution is not None else None,
-            reconciliation_required=(
-                scope.execution.reconciliation_required
-                if scope.execution is not None
-                else (
-                    scope.last_status.reconciliation_required
-                    if scope.last_status is not None
-                    else False
-                )
-            ),
-        )
-
-    def _build_policy_citations(self, scope: OperationRunScope) -> tuple[PolicyCitation, ...]:
-        citations: list[PolicyCitation] = []
-        for result in scope.stage_results.get(StageName.POLICY, []):
-            if result.status.value != "ok" or result.output is None:
-                continue
-            if isinstance(result.output, SearchPolicyOutput):
-                for evidence in result.output.evidence:
-                    if evidence.section_id is None:
-                        continue
-                    citations.append(
-                        PolicyCitation(
-                            section_id=evidence.section_id,
-                            citation=evidence.citation[:300],
-                            policy_key=evidence.policy_key,
-                            policy_version=str(evidence.policy_version),
-                            ruleset_version=evidence.ruleset_version,
-                        )
-                    )
-            if isinstance(result.output, RetrievePolicySectionOutput):
-                for evidence in result.output.evidence:
-                    if evidence.section_id is None:
-                        continue
-                    citations.append(
-                        PolicyCitation(
-                            section_id=evidence.section_id,
-                            citation=evidence.citation[:300],
-                            policy_key=evidence.policy_key,
-                            policy_version=str(evidence.policy_version),
-                            ruleset_version=evidence.ruleset_version,
-                        )
-                    )
-        dedup: dict[str, PolicyCitation] = {item.section_id: item for item in citations}
-        return tuple(dedup.values())
-
-    def _resolve_outcome(
-        self,
-        scope: OperationRunScope,
-        stages: list[StageRecord],
-        clarification_question: str | None,
-        run_error: RunErrorCode | None,
-    ) -> RunOutcome:
-        if scope.execution is not None:
-            return outcome_for_status(scope.execution.action_status)
-        if scope.authorization is not None:
-            if scope.authorization.decision.value == "deny":
-                return RunOutcome.DENIED
-            if scope.authorization.execution_permitted and scope.execution is None:
-                if scope.escalation is not None:
-                    return RunOutcome.ESCALATED
-                return RunOutcome.INTERNAL_ERROR
-            if scope.authorization.action_status is not None:
-                return outcome_for_status(scope.authorization.action_status)
-        return decide_outcome(
-            execution_status=scope.execution.action_status if scope.execution is not None else None,
-            authorization_status=(
-                scope.authorization.action_status if scope.authorization is not None else None
-            ),
-            escalation_captured=scope.escalation is not None,
-            stage_failed=run_error is not None
-            or any(stage.status is StageStatus.FAILED for stage in stages),
-            clarification_requested=clarification_question is not None,
-        )
-
-    def _captured_order(self, scope: OperationRunScope, stage: StageName) -> OrderDetails | None:
-        for result in scope.stage_results.get(stage, []):
-            if result.status.value == "ok" and isinstance(result.output, OrderDetails):
-                return result.output
-        return None
-
-    def _captured_policy_sections(self, scope: OperationRunScope, stage: StageName) -> set[str]:
-        sections: set[str] = set()
-        for result in scope.stage_results.get(stage, []):
-            if result.status.value != "ok" or result.output is None:
-                continue
-            if isinstance(result.output, SearchPolicyOutput):
-                sections.update(result.output.section_ids)
-            elif isinstance(result.output, RetrievePolicySectionOutput):
-                sections.add(result.output.section_id)
-        return sections
-
-    def _stage_has_dependency_error(self, scope: OperationRunScope, stage: StageName) -> bool:
-        for result in scope.stage_results.get(stage, []):
-            if (
-                result.status.value == "error"
-                and result.error is not None
-                and result.error.code in {ToolErrorCode.UNAVAILABLE, ToolErrorCode.INTERNAL_ERROR}
-            ):
-                return True
-        return False
-
-    def _execute_admitted(self, scope: OperationRunScope) -> bool:
-        return any(
-            record.tool_name == "execute_action" and record.permission.value == "allowed"
-            for record in scope.records()
-        )
+    def _stages(self) -> StageRunner:
+        return StageRunner(runtime=self.runtime, clock=self.clock, limits=self.limits)
 
 
 def build_customer_operation_orchestrator(
@@ -741,10 +476,9 @@ def build_customer_operation_orchestrator(
     *,
     clock: Clock,
 ) -> CustomerOperationOrchestrator:
-    runtime = OpenAIAgentsRuntime(
-        model=build_chat_model(settings),
-        registry=registry,
-    )
+    """Production wiring. ``registry`` stays a parameter so the Phase 7 harness can inject
+    its evaluation registry."""
+    runtime = OpenAIAgentsRuntime(model=build_chat_model(settings), registry=registry)
     return CustomerOperationOrchestrator(
         runtime=runtime,
         registry=registry,

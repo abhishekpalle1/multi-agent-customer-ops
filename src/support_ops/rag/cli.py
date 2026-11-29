@@ -28,7 +28,7 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 
-from support_ops.agents.openai_sdk_runtime import (
+from support_ops.agents.model_provider import (
     ProviderConfigError,
     build_gemini_client,
     build_policy_embedding_provider,
