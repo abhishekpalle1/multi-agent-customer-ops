@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from pydantic import TypeAdapter, ValidationError
+
 from support_ops.domain.models import AuthContext, CaseId, DomainModel
 from support_ops.rag.contracts import PolicyEvidence, PolicyQuery, RetrievalResult
 from support_ops.services.action_authorization_service import ActionAuthorizationService
@@ -20,6 +22,7 @@ from support_ops.tools.recorder import ToolRecorder
 from support_ops.tools.spec import AgentName, ToolSpec
 
 TRACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_CASE_ID: TypeAdapter[str] = TypeAdapter(CaseId)
 
 
 class PolicyEvidenceSource(Protocol):
@@ -31,6 +34,15 @@ class PolicyEvidenceSource(Protocol):
 
 
 class ToolInvocationGuard(Protocol):
+    """Run-specific admission policy applied by ``ToolRegistry.invoke``.
+
+    ``admit`` runs only after lookup, allowlist, authentication and argument validation
+    have passed, and immediately before the handler. Returning a reason denies the call:
+    the handler is skipped and the reason is recorded. ``admit`` is deliberately
+    synchronous: with no ``await`` between its check and any reservation it makes, it is
+    atomic with respect to other tool calls on the same event loop.
+    """
+
     def admit(
         self, *, agent: AgentName, spec: ToolSpec[DomainModel, DomainModel], arguments: DomainModel
     ) -> str | None: ...
@@ -61,6 +73,11 @@ class ToolExecutionContext:
     def __post_init__(self) -> None:
         if TRACE_ID_PATTERN.fullmatch(self.trace_id) is None:
             raise ValueError("trace_id must match ^[A-Za-z0-9._:-]{1,128}$.")
+        if self.case_id is not None:
+            try:
+                _CASE_ID.validate_python(self.case_id)
+            except ValidationError as exc:
+                raise ValueError("case_id must be a valid CaseId.") from exc
 
     def next_sequence(self) -> int:
         return next(self._counter)

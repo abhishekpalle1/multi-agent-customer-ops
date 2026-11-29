@@ -63,10 +63,8 @@ def build_tool_services(
     clock: Clock,
     ids: IdGenerator,
     providers: Providers,
-    policy: object | None,
     policy_retrieval: PolicyEvidenceSource,
 ) -> ToolServices:
-    _ = policy
     return ToolServices(
         order_reads=OrderReadService(session_factory),
         refund_preview=RefundPreviewService(session_factory, clock=clock),

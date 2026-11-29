@@ -138,7 +138,6 @@ def tool_services(
         clock=clock,
         ids=SequentialIdGenerator("IT"),
         providers=fakes.as_providers(),
-        policy=None,
         policy_retrieval=retrieval,
     )
 

@@ -78,7 +78,6 @@ def build_eval_services(
         clock=clock,
         ids=ids,
         providers=fakes.as_providers(),
-        policy=None,
         policy_retrieval=retrieval,
     )
     return services, build_tool_registry()

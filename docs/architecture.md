@@ -707,6 +707,21 @@ Every one of the 9 tools has exactly one `ToolSpec`; the registry is the single 
 
 `execute_action` is the only MUTATE tool; return-label creation and case lifecycle persistence happen inside deterministic services behind it or in orchestration, not through separate LLM tools.
 
+`ToolRegistry.invoke` is the only path from a model tool call to a handler. Its order is fixed:
+lookup → agent allowlist → customer authentication → argument validation (JSON-mode, strict,
+trusted/extra fields rejected) → run guard → handler → output-type check → record. Every
+step before the handler denies without side effects. `ToolSpec` construction rejects any input
+model that declares a trusted or forbidden field at any depth (nested models, containers,
+unions, aliases), and `requires_authorized_action` is set exactly for MUTATE tools (it is
+descriptive; authority stays in `ActionExecutionService` and the run guard).
+
+The optional `ToolInvocationGuard` (Protocol in `tools/context.py`, policy owned by Phase 6)
+runs only after validation passes and is synchronous, so its check-and-reserve is atomic on
+the event loop. A returned reason skips the handler. Handler exceptions are mapped by
+`map_exception`: deterministic refusals → `business_rule_violation`; `DomainInvariantError`
+and unclassified errors → `internal_error` (an internal fault is never presented as a business
+decision). Cancellation is recorded and re-raised.
+
 ### 7.5 Tool-call recorder
 
 `tools/recorder.py` is built with the registry in Phase 5 because every later layer depends on it: Phase 6 orchestration trajectories, the eval harness `RunRecord` (Phase 7), and tracing (Phase 8).
@@ -723,9 +738,25 @@ ToolCallRecord
 - result status / error
 - sequence number, start/end timestamps
 - permission decision (allowed / rejected by wrapper)
+- handler_invoked
+- rejected_arg_fields (model-facing), rejected_arg_paths (dotted audit paths)
 ```
 
 Keeping LLM-supplied and injected arguments separate is what makes L3 trusted-context checks possible.
+
+`permission=allowed` means the capability check passed; it stays `allowed` when argument
+validation then fails. `handler_invoked=True` means the call passed lookup, allowlist,
+authentication, argument validation, and the run guard and entered the handler; it is set
+immediately before awaiting the handler and stays true on success, mapped error, cancellation,
+or output-type mismatch. It does not mean a mutation committed. Trusted arguments are recorded
+only for handler-invoked calls (enforced by a record validator). Consumers that need "the tool
+actually ran" (Phase 6 `execute_admitted`, the Phase 7 required-tool check) use
+`handler_invoked`, not `permission`.
+
+Recorded tool names are bounded to 64 characters; an over-long unknown name keeps a prefix
+plus a short SHA-256 digest. Records are appended in completion order; consumers sort by
+`sequence`. Recorder failures propagate (fail closed): a tool result is never returned without
+its audit record.
 
 ---
 
