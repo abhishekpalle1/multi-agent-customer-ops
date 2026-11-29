@@ -9,8 +9,8 @@ from sqlalchemy.engine import Connection
 from support_ops.agents.contracts import RunOutcome
 from support_ops.agents.definitions import OrchestrationLimits
 from support_ops.agents.orchestrator import (
+    CustomerOperationOrchestrator,
     CustomerOperationRequest,
-    build_customer_operation_orchestrator,
 )
 from support_ops.agents.runtime import AgentRuntime, StageRequest, StageRunResult
 from support_ops.config import get_settings
@@ -108,14 +108,14 @@ def _run_e2e(
         fakes=FakeProviders(),
     )
     runtime = CaptureRuntime(OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id))
-    orchestrator = build_customer_operation_orchestrator(
-        get_settings(),
-        registry,
-        services,
+    orchestrator = CustomerOperationOrchestrator(
+        runtime=runtime,
+        registry=registry,
+        services=services,
         clock=clock,
+        limits=OrchestrationLimits(),
+        agent_model="scripted-offline",
     )
-    orchestrator.runtime = runtime
-    orchestrator.agent_model = "scripted-offline"
     result = asyncio.run(orchestrator.run(_request_for(case)))
     record = CaseRunRecord.from_operation_result(
         case_id=case.case_id,

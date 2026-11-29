@@ -32,6 +32,22 @@ def test_offline_runner_smoke_case_aut10(
     assert result.overall_counts == {"total": 1, "passed": 1, "failed": 0, "error": 0}
 
 
+def test_offline_runner_is_provider_independent_without_model_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.delenv("AGENT_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    get_settings.cache_clear()
+    result = run_evaluation(
+        mode="offline",
+        selection=RunSelection(case_ids=("EVAL-AUT-10",)),
+        output_dir=tmp_path,
+    )
+    assert result.overall_counts == {"total": 1, "passed": 1, "failed": 0, "error": 0}
+
+
 def test_resolution_level_matches_e2e_pre_action_for_shared_scenario(
     monkeypatch: pytest.MonkeyPatch,
     test_engine: Engine,

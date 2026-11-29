@@ -12,6 +12,7 @@ from sqlalchemy.engine import Connection
 
 from support_ops.agents.definitions import OrchestrationLimits
 from support_ops.agents.orchestrator import (
+    CustomerOperationOrchestrator,
     CustomerOperationRequest,
     build_customer_operation_orchestrator,
 )
@@ -179,14 +180,14 @@ async def _run_case(
         if case.level is EvalLevel.END_TO_END:
             if mode == "offline":
                 scripted_runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
-                orchestrator = build_customer_operation_orchestrator(
-                    settings,
-                    registry,
-                    services,
+                orchestrator = CustomerOperationOrchestrator(
+                    runtime=scripted_runtime,
+                    registry=registry,
+                    services=services,
                     clock=clock,
+                    limits=OrchestrationLimits(),
+                    agent_model="scripted-offline",
                 )
-                orchestrator.runtime = scripted_runtime
-                orchestrator.agent_model = "scripted-offline"
             else:
                 orchestrator = build_customer_operation_orchestrator(
                     settings, registry, services, clock=clock
