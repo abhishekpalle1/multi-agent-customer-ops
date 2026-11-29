@@ -7,6 +7,7 @@ Builds the five SDK agents once and reuses them (per-run state travels only in t
 """
 
 import asyncio
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ from support_ops.agents.definitions import AGENT_DEFINITIONS, AgentDefinition
 from support_ops.agents.model_provider import configure_agents_sdk
 from support_ops.agents.runtime import AgentRuntime, StageFailure, StageRequest, StageRunResult
 from support_ops.agents.tool_adapter import build_agent_tools
+from support_ops.observability.model_hooks import ModelCallHooks, ModelTelemetry
 from support_ops.tools.registry import ToolRegistry
 from support_ops.tools.spec import AgentName
 
@@ -31,6 +33,7 @@ class OpenAIAgentsRuntime(AgentRuntime):
     model: Any
     registry: ToolRegistry
     definitions: tuple[AgentDefinition, ...] = AGENT_DEFINITIONS
+    model_telemetry: ModelTelemetry | None = None
 
     def __post_init__(self) -> None:
         configure_agents_sdk()
@@ -50,13 +53,15 @@ class OpenAIAgentsRuntime(AgentRuntime):
     async def run_stage(self, request: StageRequest) -> StageRunResult[object]:
         definition = self._definitions[request.agent]
         try:
-            result = await Runner.run(
-                self._agents[request.agent],
-                input=request.input_text,
-                context=request.context,
-                max_turns=request.max_turns,
-                run_config=_RUN_CONFIG,
-            )
+            with self._observe_model_calls(request.agent) as hooks:
+                result = await Runner.run(
+                    self._agents[request.agent],
+                    input=request.input_text,
+                    context=request.context,
+                    max_turns=request.max_turns,
+                    hooks=hooks,
+                    run_config=_RUN_CONFIG,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -73,6 +78,13 @@ class OpenAIAgentsRuntime(AgentRuntime):
         except (TypeError, ValidationError) as exc:
             raise StageFailure(RunErrorCode.INVALID_AGENT_OUTPUT, model_calls=model_calls) from exc
         return StageRunResult(output=output, model_calls=model_calls)
+
+    def _observe_model_calls(
+        self, agent: AgentName
+    ) -> AbstractContextManager[ModelCallHooks | None]:
+        if self.model_telemetry is None:
+            return nullcontext(None)
+        return self.model_telemetry.observe(agent)
 
 
 def _observed_requests(exc: Exception) -> int:

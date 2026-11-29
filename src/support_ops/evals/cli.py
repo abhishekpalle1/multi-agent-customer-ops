@@ -14,6 +14,7 @@ from support_ops.evals.reporting import render_markdown
 from support_ops.evals.runner import RunSelection, run_evaluation
 from support_ops.evals.schema import EvalCategory, EvalLevel, EvalSplit
 from support_ops.evals.validation import validate_dataset
+from support_ops.observability.tracing import tracing_session
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,7 +72,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             level=EvalLevel(args.level) if args.level else None,
             case_ids=tuple(args.case_ids),
         )
-        report = run_evaluation(mode=args.mode, selection=selection, output_dir=args.output_dir)
+        with tracing_session(get_settings()):
+            report = run_evaluation(mode=args.mode, selection=selection, output_dir=args.output_dir)
         print(
             f"{report.mode} run complete: {report.overall_counts['passed']}/"
             f"{report.overall_counts['total']} passed"

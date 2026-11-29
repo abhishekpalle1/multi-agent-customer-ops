@@ -2,11 +2,19 @@
 
 UV_RUN := uv run --locked
 
+# Local Phoenix runs isolated through uvx; it is never a project dependency (keep in sync
+# with $PhoenixVersion in tasks.ps1).
+PHOENIX_VERSION := 21.0.0
+PHOENIX_PYTHON := 3.12
+PHOENIX_URL := http://127.0.0.1:6006
+PHOENIX_WORKING_DIR ?= $(HOME)/.local/share/support-ops/phoenix
+
 .PHONY: help lock install migrate run lint format typecheck test test-unit test-live check \
 	synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test \
 	reset-seed-test policy-parse policy-ingest-test policy-ingest-dev policy-retrieve policy-eval \
 	policy-eval-live policy-probe-live policy-benchmark-live eval-validate eval-run-offline \
-	eval-smoke-offline eval-run-live eval-report
+	eval-smoke-offline eval-run-live eval-report observability-start observability-smoke \
+	trace-eval-case
 
 help:
 	@echo "Targets: lock install migrate run lint format typecheck test test-unit test-live check"
@@ -15,6 +23,7 @@ help:
 	@echo "Policy retrieval: policy-parse policy-ingest-test policy-ingest-dev policy-retrieve Q=\"...\" policy-eval"
 	@echo "  live (Gemini): policy-eval-live policy-probe-live policy-benchmark-live"
 	@echo "Eval harness: eval-validate eval-run-offline eval-smoke-offline eval-run-live eval-report"
+	@echo "Observability (local Phoenix via uvx): observability-start observability-smoke trace-eval-case CASE=EVAL-XXX-NN"
 
 lock:
 	uv lock
@@ -113,3 +122,26 @@ eval-run-live:
 
 eval-report:
 	$(UV_RUN) python -m support_ops.evals report $(ARGS)
+
+# Phase 8 observability. Never run by check/test. Tracing variables apply to the child only.
+observability-start:
+	mkdir -p "$(PHOENIX_WORKING_DIR)"
+	PHOENIX_WORKING_DIR="$(PHOENIX_WORKING_DIR)" \
+	PHOENIX_SQL_DATABASE_URL="sqlite:///$(PHOENIX_WORKING_DIR)/phoenix.db" \
+	PHOENIX_HOST=127.0.0.1 PHOENIX_PORT=6006 \
+	PHOENIX_ALLOW_EXTERNAL_RESOURCES=false PHOENIX_TELEMETRY_ENABLED=false \
+	PHOENIX_DISABLE_AGENT_ASSISTANT=true PHOENIX_AGENTS_DISABLE_BASH=true \
+	PHOENIX_ALLOWED_SANDBOX_PROVIDERS=NONE PHOENIX_ENABLE_MCP_SERVER=false \
+	uvx --python $(PHOENIX_PYTHON) --from "arize-phoenix==$(PHOENIX_VERSION)" phoenix serve
+
+observability-smoke:
+	@test "$$(curl -fsS --max-time 5 $(PHOENIX_URL)/arize_phoenix_version)" = "$(PHOENIX_VERSION)" \
+		|| (echo "Phoenix $(PHOENIX_VERSION) is not reachable at $(PHOENIX_URL); run make observability-start" && exit 1)
+	$(MAKE) trace-eval-case CASE=EVAL-AUT-10
+	@echo "Open $(PHOENIX_URL), project support-ops-local, span filter: eval.case_id == 'EVAL-AUT-10'"
+
+trace-eval-case:
+	@echo "$(CASE)" | grep -Eq '^EVAL-[A-Z]{3}-[0-9]{2}$$' \
+		|| (echo 'Usage: make trace-eval-case CASE=EVAL-XXX-NN' && exit 1)
+	APP_ENV=test TRACING_ENABLED=true GIT_SHA="$$(git rev-parse HEAD 2>/dev/null)" \
+		$(UV_RUN) python -m support_ops.evals run --mode offline --case $(CASE)

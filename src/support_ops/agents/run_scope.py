@@ -16,6 +16,9 @@ from support_ops.agents.contracts import RouteKind, RunErrorCode, StageName
 from support_ops.agents.tool_adapter import serialize_tool_result
 from support_ops.domain.actions import AuthorizationResult, ProposedAction
 from support_ops.domain.models import AuthContext
+from support_ops.observability import records as telemetry_records
+from support_ops.observability.attributes import Attr, EventName
+from support_ops.observability.tracing import add_event, current_span
 from support_ops.rag.contracts import PolicyEvidence
 from support_ops.services.clock import Clock
 from support_ops.tools.context import ToolExecutionContext, ToolInvocationGuard, ToolServices
@@ -268,6 +271,11 @@ class StageToolContext:
                 self.abort_code = RunErrorCode.TOOL_BUDGET_EXHAUSTED
                 self.budget_refusals += 1
                 self.scope.stage_budget_refusals[self.stage] = self.budget_refusals
+                add_event(
+                    current_span(),
+                    EventName.BUDGET_REFUSED,
+                    {Attr.TOOL_NAME: telemetry_records.safe_tool_name(tool_name)},
+                )
                 return _ABORT_TOOL_RESPONSE
             self.admitted_calls += 1
             self.scope.run_admitted_calls += 1

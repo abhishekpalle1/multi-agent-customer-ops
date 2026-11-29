@@ -15,7 +15,7 @@ param(
         'policy-parse', 'policy-ingest-test', 'policy-ingest-dev', 'policy-retrieve',
         'policy-eval', 'policy-eval-live', 'policy-probe-live', 'policy-benchmark-live',
         'eval-validate', 'eval-run-offline', 'eval-smoke-offline', 'eval-run-live',
-        'eval-report')]
+        'eval-report', 'observability-start', 'observability-smoke', 'trace-eval-case')]
     [string]$Task = 'help',
 
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -24,6 +24,12 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Local Phoenix runs isolated through uvx; it is never a project dependency (keep in sync
+# with PHOENIX_VERSION in the Makefile).
+$PhoenixVersion = '21.0.0'
+$PhoenixPython = '3.12'
+$PhoenixUrl = 'http://127.0.0.1:6006'
 
 function Invoke-Uv {
     # A simple (non-advanced) function so flags such as -m and --locked pass through via $args.
@@ -38,6 +44,80 @@ function Invoke-WithTestEnv {
     $previous = $env:APP_ENV
     $env:APP_ENV = 'test'
     try { & $Body } finally { $env:APP_ENV = $previous }
+}
+
+function Invoke-WithProcessEnv {
+    # Sets variables for child processes started by $Body only, then restores them.
+    param([hashtable]$Variables, [scriptblock]$Body)
+    $previous = @{}
+    foreach ($name in $Variables.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $Variables[$name], 'Process')
+    }
+    try { & $Body }
+    finally {
+        foreach ($name in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+        }
+    }
+}
+
+function Get-GitSha {
+    # Optional resource attribute: omitted when git or a commit is unavailable.
+    $sha = $null
+    try { $sha = & git rev-parse HEAD 2>$null } catch { return $null }
+    if ($LASTEXITCODE -eq 0 -and $sha) { return "$sha".Trim() }
+    return $null
+}
+
+function Invoke-TracedEvalCase {
+    param([string]$CaseId)
+    if ($CaseId -notmatch '^EVAL-[A-Z]{3}-\d{2}$') {
+        throw 'Usage: .\tasks.ps1 trace-eval-case EVAL-XXX-NN'
+    }
+    $tracing = @{ TRACING_ENABLED = 'true' }
+    $sha = Get-GitSha
+    if ($sha) { $tracing['GIT_SHA'] = $sha }
+    Invoke-WithTestEnv {
+        Invoke-WithProcessEnv $tracing {
+            Invoke-Uv run --locked python -m support_ops.evals run --mode offline --case $CaseId
+        }
+    }
+}
+
+function Start-Phoenix {
+    $workingDir = Join-Path $env:LOCALAPPDATA 'support-ops\phoenix'
+    New-Item -ItemType Directory -Force -Path $workingDir | Out-Null
+    $database = (Join-Path $workingDir 'phoenix.db') -replace '\\', '/'
+    $phoenix = @{
+        PHOENIX_WORKING_DIR              = $workingDir
+        PHOENIX_SQL_DATABASE_URL         = "sqlite:///$database"
+        PHOENIX_HOST                     = '127.0.0.1'
+        PHOENIX_PORT                     = '6006'
+        PHOENIX_ALLOW_EXTERNAL_RESOURCES = 'false'
+        PHOENIX_TELEMETRY_ENABLED        = 'false'
+        # Trace viewing only: no agent assistant, server-side bash, code sandboxes or MCP server.
+        PHOENIX_DISABLE_AGENT_ASSISTANT   = 'true'
+        PHOENIX_AGENTS_DISABLE_BASH       = 'true'
+        PHOENIX_ALLOWED_SANDBOX_PROVIDERS = 'NONE'
+        PHOENIX_ENABLE_MCP_SERVER         = 'false'
+    }
+    Write-Host "Phoenix $PhoenixVersion at $PhoenixUrl (OTLP/HTTP $PhoenixUrl/v1/traces); Ctrl+C stops it."
+    Invoke-WithProcessEnv $phoenix {
+        & uvx --python $PhoenixPython --from "arize-phoenix==$PhoenixVersion" phoenix serve
+    }
+}
+
+function Assert-PhoenixRunning {
+    try {
+        $version = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri "$PhoenixUrl/arize_phoenix_version").Content.Trim()
+    }
+    catch {
+        throw "Phoenix is not reachable at $PhoenixUrl. Start it with: .\tasks.ps1 observability-start"
+    }
+    if ($version -ne $PhoenixVersion) {
+        throw "Phoenix at $PhoenixUrl reports version $version; expected $PhoenixVersion."
+    }
 }
 
 function Show-Help {
@@ -88,6 +168,11 @@ Phase 7 eval harness:
   eval-smoke-offline  Run required offline smoke case (EVAL-AUT-10)
   eval-run-live       Run live eval harness against TEST_DATABASE_URL (forward args to CLI)
   eval-report         Render an existing JSON eval report (forward args to CLI)
+
+Phase 8 observability (local Phoenix via uvx; never run by check/test):
+  observability-start  Run Phoenix (pinned version) on 127.0.0.1:6006 in the foreground
+  observability-smoke  Require a running Phoenix, then trace offline case EVAL-AUT-10
+  trace-eval-case ID   Run one offline eval case with tracing enabled (e.g. EVAL-AUT-10)
 '@ | Write-Host
 }
 
@@ -159,6 +244,16 @@ try {
         }
         'eval-report' {
             Invoke-Uv run --locked python -m support_ops.evals report @ExtraArgs
+        }
+        'observability-start' { Start-Phoenix }
+        'observability-smoke' {
+            Assert-PhoenixRunning
+            Invoke-TracedEvalCase 'EVAL-AUT-10'
+            Write-Host "Open $PhoenixUrl, project support-ops-local, span filter: eval.case_id == 'EVAL-AUT-10'"
+        }
+        'trace-eval-case' {
+            if ($ExtraArgs.Count -ne 1) { throw 'Usage: .\tasks.ps1 trace-eval-case EVAL-XXX-NN' }
+            Invoke-TracedEvalCase $ExtraArgs[0]
         }
     }
 }

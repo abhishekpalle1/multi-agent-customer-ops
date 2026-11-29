@@ -13,6 +13,10 @@ from pydantic import ValidationError
 
 from support_ops.domain.enums import Role
 from support_ops.domain.models import DomainModel
+from support_ops.observability import records as telemetry_records
+from support_ops.observability.attributes import SpanKindLabel, tool_span_name
+from support_ops.observability.tracing import Span, mark_error, span
+from support_ops.observability.tracing import record as record_telemetry
 from support_ops.tools.context import ToolExecutionContext
 from support_ops.tools.errors import ToolErrorCode, make_error, map_exception
 from support_ops.tools.recorder import (
@@ -76,7 +80,32 @@ class ToolRegistry:
         an internal error with ``handler_invoked=True`` and then re-raised; a handler that
         runs its service in a worker thread may still complete its write after cancellation,
         so callers must treat a cancelled mutation's outcome as unknown.
+
+        A derived ``tool.*`` span mirrors the recorded outcome; it never affects admission.
         """
+        known = self.get(tool_name)
+        with span(
+            tool_span_name(known.name.value if known is not None else None), SpanKindLabel.TOOL
+        ) as tool_span:
+            return await self._invoke(
+                context,
+                agent=agent,
+                tool_name=tool_name,
+                arguments=arguments,
+                provider_tool_call_id=provider_tool_call_id,
+                tool_span=tool_span,
+            )
+
+    async def _invoke(
+        self,
+        context: ToolExecutionContext,
+        *,
+        agent: AgentName,
+        tool_name: str,
+        arguments: str | Mapping[str, object],
+        provider_tool_call_id: str | None,
+        tool_span: Span,
+    ) -> ToolResult:
         started = datetime.now(UTC)
         tool_call_id = f"TC-{uuid.uuid4().hex}"
         sequence = context.next_sequence()
@@ -208,40 +237,54 @@ class ToolRegistry:
         finally:
             completed = datetime.now(UTC)
             duration_ms = max(0, int((completed - started).total_seconds() * 1000))
-            context.recorder.record(
-                ToolCallRecord(
-                    tool_call_id=tool_call_id,
-                    provider_tool_call_id=provider_tool_call_id,
-                    trace_id=context.trace_id,
-                    case_id=context.case_id,
-                    sequence=sequence,
-                    agent_name=agent,
-                    tool_name=recorded_name,
-                    tool_class=spec.tool_class if spec is not None else None,
-                    side_effect=spec.side_effect if spec is not None else None,
-                    permission=permission,
-                    handler_invoked=handler_invoked,
-                    guard_reason=guard_reason,
-                    llm_supplied_args=llm_supplied_args,
-                    rejected_arg_fields=rejected_arg_fields,
-                    rejected_arg_paths=rejected_arg_paths,
-                    trusted_injected_args=trusted_inputs,
-                    status=(
-                        ToolCallStatus.OK
-                        if result.status is ToolResultStatus.OK
-                        else ToolCallStatus.ERROR
-                    ),
-                    error_code=(result.error.code if result.error is not None else None),
-                    error_type=error_type,
-                    result_metadata=metadata,
-                    started_at=started,
-                    completed_at=completed,
-                    duration_ms=duration_ms,
-                )
+            call_record = ToolCallRecord(
+                tool_call_id=tool_call_id,
+                provider_tool_call_id=provider_tool_call_id,
+                trace_id=context.trace_id,
+                case_id=context.case_id,
+                sequence=sequence,
+                agent_name=agent,
+                tool_name=recorded_name,
+                tool_class=spec.tool_class if spec is not None else None,
+                side_effect=spec.side_effect if spec is not None else None,
+                permission=permission,
+                handler_invoked=handler_invoked,
+                guard_reason=guard_reason,
+                llm_supplied_args=llm_supplied_args,
+                rejected_arg_fields=rejected_arg_fields,
+                rejected_arg_paths=rejected_arg_paths,
+                trusted_injected_args=trusted_inputs,
+                status=(
+                    ToolCallStatus.OK
+                    if result.status is ToolResultStatus.OK
+                    else ToolCallStatus.ERROR
+                ),
+                error_code=(result.error.code if result.error is not None else None),
+                error_type=error_type,
+                result_metadata=metadata,
+                started_at=started,
+                completed_at=completed,
+                duration_ms=duration_ms,
             )
+            context.recorder.record(call_record)
+            _observe_tool_call(tool_span, call_record, spec)
         if cancelled is not None:
             raise cancelled
         return result
+
+
+def _observe_tool_call(
+    tool_span: Span, call_record: ToolCallRecord, spec: ToolSpec[Any, Any] | None
+) -> None:
+    declared = tuple(spec.input_model.model_fields) if spec is not None else ()
+    record_telemetry(
+        tool_span,
+        lambda: telemetry_records.tool_call_attributes(call_record, declared_fields=declared),
+    )
+    if call_record.error_code is not None and telemetry_records.is_operational_tool_error(
+        call_record.error_code
+    ):
+        mark_error(tool_span, call_record.error_code.value)
 
 
 def _bounded_tool_name(name: str) -> str:

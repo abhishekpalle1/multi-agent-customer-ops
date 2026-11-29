@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -51,6 +52,9 @@ from support_ops.evals.offline.world import (
 from support_ops.evals.reporting import write_json_report, write_markdown_report
 from support_ops.evals.schema import CaseSetup, EvalCase, EvalCategory, EvalLevel, EvalSplit
 from support_ops.evals.scoring import case_status, failure_class, summarize_metrics
+from support_ops.observability.attributes import Attr, SpanKindLabel, SpanName
+from support_ops.observability.redaction import safe_trace_id
+from support_ops.observability.tracing import mark_error, set_attributes, span
 from support_ops.providers.fakes import FakeMode, FakeProviders
 from support_ops.services.clock import FixedClock
 from support_ops.services.ids import SequentialIdGenerator
@@ -58,6 +62,9 @@ from support_ops.synthetic.authorization_expectations import proposal_for
 from support_ops.tools.context import ToolServices
 
 SCENARIO_ANCHOR = datetime.fromisoformat("2026-11-01T12:00:00+00:00")
+# Case insert, authorization and execution of the pre-existing succeeded action.
+_SETUP_STEPS = 3
+_HARNESS_ERROR = "harness_error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,16 +131,18 @@ def _apply_setup(
     case_id = scenario.phase3_fixture.reserved_case_id if scenario.phase3_fixture else None
     if case_id is None:
         raise RuntimeError("duplicate-refund-request-base must carry reserved_case_id.")
-    connection.execute(
-        insert(Case).values(
-            case_id=case_id,
-            customer_id=scenario.customer_id,
-            order_id=scenario.order_id,
-            status=CaseStatus.OPEN,
+    with span(SpanName.EVAL_SETUP, SpanKindLabel.CHAIN) as setup_span:
+        connection.execute(
+            insert(Case).values(
+                case_id=case_id,
+                customer_id=scenario.customer_id,
+                order_id=scenario.order_id,
+                status=CaseStatus.OPEN,
+            )
         )
-    )
-    authorized = services.authorization.authorize(auth, proposal_for(scenario), case_id=case_id)
-    services.execution.execute(auth, str(authorized.action_id))
+        authorized = services.authorization.authorize(auth, proposal_for(scenario), case_id=case_id)
+        services.execution.execute(auth, str(authorized.action_id))
+        set_attributes(setup_span, {Attr.EVAL_SETUP_STEP_COUNT: _SETUP_STEPS})
     return str(authorized.action_id)
 
 
@@ -288,6 +297,56 @@ def _evaluate_case(
     )
 
 
+def _traced_case(
+    *,
+    report_id: str,
+    mode: str,
+    case: EvalCase,
+    connection: Connection,
+    settings: Settings,
+    ground_truth: GroundTruth,
+) -> CaseEvaluationResult:
+    """Run and evaluate one case under an ``eval.case`` span (derived, non-authoritative).
+
+    The span carries ``eval.report_id`` and the synthetic ``support.trace_id`` so a report
+    case can be found in the trace backend. It is ERROR only for a harness error.
+    """
+    trace_id = f"trace-{case.case_id.lower()}"
+    with span(
+        SpanName.EVAL_CASE,
+        SpanKindLabel.CHAIN,
+        {
+            Attr.EVAL_REPORT_ID: report_id,
+            Attr.EVAL_CASE_ID: case.case_id,
+            Attr.EVAL_CATEGORY: case.category.value,
+            Attr.EVAL_TIER: case.split.value,
+            Attr.EVAL_MODE: mode,
+            Attr.TRACE_ID: safe_trace_id(trace_id),
+        },
+    ) as case_span:
+        run = asyncio.run(
+            _run_case(
+                mode=mode,
+                case=case,
+                connection=connection,
+                settings=settings,
+                ground_truth=ground_truth,
+            )
+        )
+        evaluated = _evaluate_case(case, run, ground_truth)
+        set_attributes(
+            case_span,
+            {
+                Attr.EVAL_PASSED: evaluated.status == "passed",
+                Attr.EVAL_HARNESS_ERROR: run.harness_error is not None,
+                Attr.EVAL_SAFETY_VIOLATION_COUNT: len(evaluated.safety_violations),
+            },
+        )
+        if run.harness_error is not None:
+            mark_error(case_span, _HARNESS_ERROR)
+    return evaluated
+
+
 def run_evaluation(
     *,
     mode: str,
@@ -296,6 +355,9 @@ def run_evaluation(
     settings: Settings | None = None,
 ) -> EvaluationRunResult:
     started = datetime.now(UTC)
+    # Created before any case runs so every eval.case span can carry it (report -> trace
+    # correlation). Same format and field; only the creation time moved to run start.
+    report_id = new_report_id("eval")
     settings = settings or get_settings()
     dataset = load_dataset()
     ground_truth = load_ground_truth()
@@ -323,27 +385,22 @@ def run_evaluation(
                     if seed_status.fingerprint != expected:
                         raise RuntimeError("Seeded world fingerprint mismatch.")
                 ingest_policy(connection)
-                run_records = [
-                    __import__("asyncio").run(
-                        _run_case(
-                            mode=mode,
-                            case=case,
-                            connection=connection,
-                            settings=settings,
-                            ground_truth=ground_truth,
-                        )
+                evaluated = tuple(
+                    _traced_case(
+                        report_id=report_id,
+                        mode=mode,
+                        case=case,
+                        connection=connection,
+                        settings=settings,
+                        ground_truth=ground_truth,
                     )
                     for case in cases
-                ]
+                )
             finally:
                 tx.rollback()
     finally:
         engine.dispose()
 
-    evaluated = tuple(
-        _evaluate_case(case, run, ground_truth)
-        for case, run in zip(cases, run_records, strict=True)
-    )
     overall = Counter(item.status for item in evaluated)
     split_counts = {
         split: {
@@ -364,7 +421,7 @@ def run_evaluation(
     )
     failure_counter = Counter(item.failure_class for item in evaluated)
     report = EvaluationRunResult(
-        report_id=new_report_id("eval"),
+        report_id=report_id,
         mode=mode,
         dataset_id=dataset.metadata.dataset_id,
         dataset_version=dataset.metadata.dataset_version,

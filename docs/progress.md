@@ -605,3 +605,44 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   writes, dependency or lockfile changes.
 - Noted, not changed: safety evaluator S02-S05 still selects calls by `permission=allowed`,
   so a malformed (non-invoked) MUTATE attempt can only over-report, never under-report.
+
+## Phase 8: Observability and agent tracing — COMPLETE (`feature/p8-observability`)
+
+- Built (derived, optional, non-authoritative, safe-to-lose, privacy-restricted telemetry):
+  - `src/support_ops/observability/`: closed span names / attribute keys (`attributes.py`),
+    value allowlists and synthetic-trace-ID gate (`redaction.py`), private tracer-provider
+    lifecycle with OTLP/HTTP export (`tracing.py`; never calls `trace.set_tracer_provider`),
+    record mappers (`records.py`, `authority_records.py`) and Agents SDK `RunHooks` model-call
+    spans (`model_hooks.py`; SDK tracing stays disabled).
+  - Instrumented seams: `ToolRegistry.invoke` (`tool.*`), `StageRunner` (`agent.*`),
+    `CustomerOperationOrchestrator` (`customer_operation`, `order_policy_parallel`,
+    `orchestration.*`), RAG (`rag.*`), `ActionAuthorizationService` / `ActionExecutionService`
+    (`authority.*`, `provider.call`), and the eval runner (`eval.case`, `eval.setup`).
+  - Config: `TRACING_ENABLED` (default off), OTLP endpoint/headers (secret), service/project
+    names, optional `GIT_SHA` (omitted when unset).
+  - Local Phoenix via `uvx` outside the project graph: `.\tasks.ps1 observability-start`,
+    `observability-smoke`, `trace-eval-case <EVAL-ID>` (Makefile equivalents).
+    Docs: `docs/observability.md`.
+- Dependencies: `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-exporter-otlp-proto-http`
+  all `==1.45.2`; lock adds 9 packages, 0 existing locked versions changed. Phoenix and
+  OpenInference are not project dependencies.
+- Decisions / deviations:
+  - Phoenix pinned to `arize-phoenix==21.0.0` (not the planned 22.1.0): the approved package
+    mirror serves only up to 21.0.0. Server command, `PHOENIX_*` variables, endpoints and filter
+    DSL re-verified against 21.0.0 source and at runtime.
+  - Phoenix 21 enables an agent assistant, server-side bash, code sandboxes and an MCP server by
+    default on an unauthenticated server; `observability-start` disables all four for the
+    Phoenix process only.
+  - `report_id` is now created when `run_evaluation` starts (format, field and schema unchanged)
+    so `eval.case` spans can carry it; regression test proves only creation timing moved.
+  - `support.tool.call_id` is not exported; `support.provider.diagnostic` is exported only as a
+    closed enum. Caller-supplied trace IDs are omitted unless they match the synthetic allowlist.
+  - Span status ERROR only for operational/indeterminate failures; negative business outcomes
+    and refusals stay UNSET.
+- Verification: `.\tasks.ps1 check` ruff/format/mypy clean, 1311 passed, 27 skipped (existing
+  destructive-DB guards), 15 deselected. `.\tasks.ps1 eval-run-offline` 200/200 (120 core /
+  80 challenge), S01-S11 all 0; 20/20 mutants killed. Privacy-sentinel tests (including an
+  `OTEL_EXPORTER_OTLP_HEADERS` sentinel) green. Phoenix 21.0.0 smoke: EVAL-AUT-10 passed with
+  a 21-span trace; tree, attributes and every documented filter verified in Phoenix.
+- No Gemini/live calls, DEV writes, migrations, business-rule, prompt, tool, RAG or evaluation
+  semantic changes.

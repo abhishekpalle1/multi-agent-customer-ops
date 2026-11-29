@@ -53,6 +53,9 @@ from support_ops.domain.execution import (
 )
 from support_ops.domain.models import AuthContext
 from support_ops.domain.state_machine import ensure_action_transition
+from support_ops.observability import authority_records as authority_telemetry
+from support_ops.observability.attributes import SpanKindLabel, SpanName
+from support_ops.observability.tracing import SpanKind, mark_error, record, span
 from support_ops.providers.contracts import (
     PaymentRefundRequest,
     ProviderItem,
@@ -98,6 +101,12 @@ class ActionExecutionService:
     def execute(self, auth: AuthContext, action_id: str) -> ExecutionResult:
         """Execute a stored, authorized action. Accepts only the ``action_id``: amount,
         customer, order, and items are always loaded from the stored action."""
+        with span(SpanName.EXECUTE, SpanKindLabel.CHAIN) as execute_span:
+            result = self._execute(auth, action_id)
+            record(execute_span, lambda: authority_telemetry.execution_attributes(result))
+        return result
+
+    def _execute(self, auth: AuthContext, action_id: str) -> ExecutionResult:
         actor = actor_of(auth)
         try:
             started = self._start(auth, action_id, actor)
@@ -233,6 +242,14 @@ class ActionExecutionService:
     # --- Provider ---------------------------------------------------------------------
 
     def _call_provider(self, request: ProviderRequest) -> ProviderResult:
+        with span(SpanName.PROVIDER_CALL, SpanKindLabel.CHAIN, otel_kind=SpanKind.CLIENT) as call:
+            result = self._verified_provider_result(request)
+            record(call, lambda: authority_telemetry.provider_attributes(result))
+            if authority_telemetry.is_operational_provider_outcome(result):
+                mark_error(call, result.outcome.value)
+        return result
+
+    def _verified_provider_result(self, request: ProviderRequest) -> ProviderResult:
         try:
             result = self._providers.execute(request)
         except Exception:  # any unexpected failure is uncertain, never a confirmed failure

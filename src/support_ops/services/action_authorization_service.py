@@ -59,6 +59,9 @@ from support_ops.domain.events import AuditEntityType, AuditEventType, AuditReco
 from support_ops.domain.fingerprint import action_fingerprint, provider_idempotency_key
 from support_ops.domain.models import AuthContext
 from support_ops.domain.state_machine import ensure_action_transition
+from support_ops.observability import authority_records as authority_telemetry
+from support_ops.observability.attributes import SpanKindLabel, SpanName
+from support_ops.observability.tracing import record, span
 from support_ops.services.clock import Clock
 from support_ops.services.events import action_audit, actor_of, money, status_outbox
 from support_ops.services.ids import ActionIds, IdGenerator
@@ -88,8 +91,14 @@ class ActionAuthorizationService:
         """Authorize an untrusted proposal for the authenticated caller. ``case_id`` is
         trusted orchestration context (never LLM output) and is still ownership-checked."""
         now = self._clock.now()
-        with self._session_factory.begin() as session:
-            return self._authorize(session, auth, proposal, case_id, now)
+        with span(SpanName.AUTHORIZE, SpanKindLabel.CHAIN) as authorize_span:
+            with self._session_factory.begin() as session:
+                result = self._authorize(session, auth, proposal, case_id, now)
+            record(
+                authorize_span,
+                lambda: authority_telemetry.authorization_attributes(proposal, result),
+            )
+        return result
 
     def _authorize(
         self,
