@@ -28,6 +28,10 @@ from support_ops.agents.rendering import render_stage_input
 from support_ops.agents.run_scope import OperationRunScope
 from support_ops.agents.runtime import AgentRuntime, StageFailure, StageRequest
 from support_ops.domain.enums import ActionStatus, EscalationReasonCode
+from support_ops.observability import records as telemetry_records
+from support_ops.observability.attributes import Attr, SpanKindLabel, SpanName, agent_span_name
+from support_ops.observability.tracing import Span, mark_error, span
+from support_ops.observability.tracing import record as record_telemetry
 from support_ops.services.clock import Clock
 from support_ops.tools.contracts import EscalateToHumanOutput, GetActionStatusOutput
 from support_ops.tools.spec import AgentName
@@ -60,6 +64,23 @@ class StageRunner:
         expected_type: type[T],
     ) -> StageOutcome[T]:
         stage = AGENT_STAGES[agent]
+        with span(
+            agent_span_name(stage.value),
+            SpanKindLabel.AGENT,
+            {Attr.STAGE: stage.value, Attr.AGENT: agent.value},
+        ) as stage_span:
+            outcome = await self._run_agent(scope, stage, agent, payload, expected_type)
+            _observe_stage(stage_span, outcome.record)
+            return outcome
+
+    async def _run_agent(
+        self,
+        scope: OperationRunScope,
+        stage: StageName,
+        agent: AgentName,
+        payload: dict[str, object],
+        expected_type: type[T],
+    ) -> StageOutcome[T]:
         context = scope.stage_context(
             stage=stage,
             agent=agent,
@@ -106,6 +127,16 @@ class StageRunner:
         self, scope: OperationRunScope, reason_code: EscalationReasonCode
     ) -> StageOutcome[EscalateToHumanOutput]:
         """Deterministic escalation without an agent. Records no ToolCallRecord."""
+        with span(
+            SpanName.ESCALATION, SpanKindLabel.CHAIN, {Attr.STAGE: StageName.ESCALATION.value}
+        ) as stage_span:
+            outcome = await self._escalate(scope, reason_code)
+            _observe_stage(stage_span, outcome.record)
+            return outcome
+
+    async def _escalate(
+        self, scope: OperationRunScope, reason_code: EscalationReasonCode
+    ) -> StageOutcome[EscalateToHumanOutput]:
         started = self.clock.now()
         escalation: EscalateToHumanOutput | None = None
         error: RunErrorCode | None = None
@@ -137,6 +168,18 @@ class StageRunner:
     ) -> StageOutcome[GetActionStatusOutput]:
         """Deterministic read of the bound action's persisted status, used when an admitted
         ``execute_action`` produced no captured result. Never retries execution."""
+        with span(
+            SpanName.ACTION_STATUS_CHECK,
+            SpanKindLabel.CHAIN,
+            {Attr.STAGE: StageName.ACTION_STATUS_CHECK.value},
+        ) as stage_span:
+            outcome = await self._check_action_status(scope)
+            _observe_stage(stage_span, outcome.record)
+            return outcome
+
+    async def _check_action_status(
+        self, scope: OperationRunScope
+    ) -> StageOutcome[GetActionStatusOutput]:
         started = self.clock.now()
         status: GetActionStatusOutput | None = None
         error: RunErrorCode | None = None
@@ -199,3 +242,11 @@ class StageRunner:
             tool_calls=tool_calls,
             budget_refusals=budget_refusals,
         )
+
+
+def _observe_stage(stage_span: Span, stage_record: StageRecord) -> None:
+    """Derived view of the authoritative ``StageRecord``; never changes the outcome."""
+    record_telemetry(stage_span, lambda: telemetry_records.stage_attributes(stage_record))
+    code = stage_record.error_code
+    if code is not None and telemetry_records.is_operational_run_error(code):
+        mark_error(stage_span, code.value)

@@ -70,8 +70,8 @@ Agents remain independent reasoning components while deterministic Python owns w
 | UI | Streamlit first; Next.js optional |
 | Tests | pytest, pytest-asyncio, pytest-xdist, hypothesis |
 | Static checks | ruff, mypy |
-| Tracing | Agents SDK tracing + OpenTelemetry/OpenInference |
-| Trace UI | Arize Phoenix |
+| Tracing | Repository-owned OpenTelemetry spans (OpenInference span kinds) over OTLP/HTTP; Agents SDK tracing disabled |
+| Trace UI | Arize Phoenix, local only, run outside the project through `uvx` (Section 17) |
 | CI | GitHub Actions (ephemeral PostgreSQL 17 + pgvector service database) |
 | Local runtime | Standard Python/FastAPI development (`uv run`) connecting to hosted Supabase PostgreSQL; no local containers |
 | Task runner | `tasks.ps1` (Windows) and `Makefile` (Linux/Codespaces/CI) |
@@ -104,7 +104,7 @@ Gemini OpenAI-compatible endpoint
 
 Implementation requirements:
 
-- Use OpenAI Agents SDK for agent definitions, function tools, structured outputs, execution, and tracing.
+- Use OpenAI Agents SDK for agent definitions, function tools, structured outputs, and execution. Agents SDK tracing stays disabled; Phase 8 observes model calls through `RunHooks` and repository-owned OpenTelemetry spans.
 - Use Gemini as the underlying agent model through Google's OpenAI-compatible endpoint.
 - Do not assume OpenAI models or hard-code `gpt-*` identifiers.
 - Construct a custom `AsyncOpenAI` client with `GEMINI_API_KEY` and `GEMINI_OPENAI_BASE_URL`.
@@ -904,7 +904,7 @@ multi-agent-customer-ops/
 │   │   ├── stages.py
 │   │   ├── assembly.py
 │   │   └── orchestrator.py
-│   ├── tracing/
+│   ├── observability/              # Phase 8 derived telemetry (Section 17)
 │   └── worker/
 ├── tests/
 │   ├── unit/
@@ -1304,24 +1304,37 @@ GitHub Actions must **not** use the Supabase development or test databases, and 
 
 ## 17. Tracing and Observability
 
-Capture Triage result, orchestrator decisions, agent runs, tools, retrieval, proposal, authorization decision, approval, execution, verification, and final response.
+Capture Triage result, orchestrator decisions, agent runs, model calls, tools, retrieval, proposal, authorization decision, execution, provider calls, verification failures, and the terminal outcome. Full operating guide: [`docs/observability.md`](observability.md).
 
-Trace metadata:
+Telemetry is **derived, optional, non-authoritative, safe to lose, and privacy-restricted**. `StageRecord`, `ToolCallRecord`, `CustomerOperationResult`, `CaseRunRecord`, and evaluation reports remain authoritative; no production code reads exported telemetry.
+
+Phase 8 design:
+
+- Manual, repository-owned OpenTelemetry spans in `src/support_ops/observability/` with a closed attribute vocabulary (`attributes.py`) and OpenInference span kinds; a private `TracerProvider` (the global provider is never set); OTLP/HTTP export; disabled by default (`TRACING_ENABLED=false`).
+- Agents SDK tracing stays disabled; model calls are observed through `RunHooks`.
+- Span tree: `eval.case` → `customer_operation` → `agent.<agent>` / `order_policy_parallel` / `orchestration.*` → `llm.<agent>` and `tool.<name>` → `rag.*` / `authority.authorize` / `authority.execute` → `provider.call`.
+- Span status marks operational failures only (provider indeterminate outcome, tool unavailable/internal, model/runtime run errors, unexpected exceptions, harness errors). Negative business outcomes (deny, requires_approval, provider rejection, validation/permission/guard refusals) stay UNSET and are attributes.
+- Trace UI: local Arize Phoenix pinned in `tasks.ps1`/`Makefile` and run through `uvx`; never a project dependency.
+
+Trace metadata (closed, privacy-safe):
 
 ```text
-case_id
-action_id
-model/prompt/policy/dataset versions
-git_sha
+resource: service.name/version, deployment environment, Phoenix project,
+          git_sha (optional), openai-agents version
+run:      synthetic support.trace_id, route, outcome, error code, agent model, counts
+model:    llm.model_name, provider, token counts
+eval:     eval.report_id, eval.case_id, category, tier, mode, passed
 ```
 
-Tracing is staged:
+Business identifiers (customer/order/item/case/action/approval/run IDs), amounts, provider references, idempotency keys, prompts, messages, model input/output, raw tool arguments/results, exception messages, and secrets are never exported. Caller-provided trace IDs are omitted unless they match a repository-generated form. Correlation uses the synthetic trace ID, the eval dataset case ID, and the eval report ID.
+
+Tracing stages:
 
 | Stage | Phase | Scope |
 |---|---|---|
-| Tool-call recording | 5 | `ToolCallRecord` via `tools/recorder.py` |
-| Basic tracing | 6 | Agents SDK tracing enabled; spans for Triage, orchestrator branch, each agent run, each tool call; local console/file export for debugging |
-| Full observability | 7 | OpenTelemetry/OpenInference export to Phoenix, complete span tree, version metadata on every span |
+| Tool-call recording | 5 | `ToolCallRecord` via `tools/recorder.py` (authoritative) |
+| Authoritative run records | 6 | `StageRecord`, `CustomerOperationResult`, trace-ID propagation; Agents SDK tracing disabled |
+| Full observability | 8 | OpenTelemetry export to local Phoenix, complete span tree, report → case → trace correlation |
 
 ---
 
@@ -1396,7 +1409,7 @@ Implement phases on separate feature branches. Do not ask a coding agent to buil
 | 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, the 9-tool LLM-facing catalog (Section 7.2) | Tool permission unit tests pass for all 9 tools; trusted args injected and recorded separately; every tool has a `ToolSpec` with allowed agents, side-effect class, auth/approval requirements, and critical args; tool-call records capture agent, tool, LLM-supplied args, injected args, permission decision, result/error, and sequence/timing |
 | 6 | `feature/p6-multi-agent` | **Multi-Agent Orchestration:** `AgentRuntime` + OpenAI Agents SDK/Gemini runtime; exactly five agents using the Phase 5 9-tool catalog through `ToolRegistry`; deterministic Python orchestrator; typed agent outputs; small `live_llm` provider-contract/smoke suite; preserved `ToolCallRecord`s, trace IDs, stage records, and terminal outcomes | Damaged-refund, approval, denial, failure, UNKNOWN, informational, clarification, and escalation flows pass end to end with a scripted agent runtime against PostgreSQL; live smoke covers only non-mutating flows |
 | 7 | `feature/p7-offline-evals` | **Offline Evaluation Harness:** versioned 200-case behavioral evaluation dataset (`customer-operations-v1`), deterministic routing/tool/argument/grounding/outcome/safety evaluators, deterministic reports/baselines, and fixed 100-case Gemini release suite selection (60 core / 40 challenge); first Gemini baseline is established only after this dataset is frozen | Deterministic reference run produces 200/200, reference safety violations remain 0, integrated mutations are at least 20/20; release baseline uses one full 200-case Gemini pass |
-| 8 | `feature/p8-tracing` | **Observability and Tracing:** OpenTelemetry/OpenInference + Phoenix, trace hierarchy, trace-ID propagation, latency/token/tool/authorization/execution/error metadata, sensitive-data filtering | One run shows the complete span tree in Phoenix with all Section 17 metadata |
+| 8 | `feature/p8-observability` | **Observability and Tracing:** repository-owned OpenTelemetry spans (OpenInference span kinds) over OTLP/HTTP to local Phoenix, trace hierarchy, synthetic trace-ID and report → case → trace correlation, latency/token/tool/authorization/execution/error metadata, sensitive-data filtering; Agents SDK tracing stays disabled | One offline eval case shows the complete span tree in Phoenix with the Section 17 metadata; privacy-sentinel tests pass |
 | 9 | `feature/p9-ci-gates` | **CI Quality Gates:** promote deterministic Phase 7 metrics into required PR gates via `gates.yaml` + baseline; required CI stays deterministic and secret-free; live provider regression stays separate; judge gates report only | A deliberately weakened prompt is blocked by CI |
 | 10 | `feature/p10-demo-ui` | **Demo / UI and Portfolio Polish:** real customer authentication, `POST /chat`, `GET /cases/{id}`, one focused UI (customer chat + approval client of the Phase 3 API), README and diagrams | All UI actions go through the API; no direct DB/provider calls |
 | 11 | `feature/p11-online-evals` | **Online / Live Evaluation:** scheduled/manual real-Gemini regression, replay, drift and trend monitoring with provider failures kept distinguishable; judge calibration, after which judge gates become blocking; online-to-regression loop | Judge agreement measured and recorded; a replayed failure becomes a regression case |

@@ -24,6 +24,8 @@ from datetime import datetime
 from sqlalchemy import Connection, Engine, text
 
 from support_ops.db.repositories import policy_corpus as repo
+from support_ops.observability.attributes import Attr, SpanKindLabel, SpanName
+from support_ops.observability.tracing import Attributes, record, span
 from support_ops.rag.config import DEFAULT_RETRIEVAL_CONFIG, RetrievalConfig
 from support_ops.rag.contracts import (
     ActivePolicyVersion,
@@ -96,6 +98,14 @@ def _needs_vector(method: RetrievalMethod) -> bool:
     return method in {RetrievalMethod.VECTOR, RetrievalMethod.HYBRID}
 
 
+def _retrieval_attributes(result: RetrievalResult) -> Attributes:
+    rulesets = {item.ruleset_version for item in result.evidence}
+    return {
+        Attr.RAG_RESULT_COUNT: len(result.evidence),
+        Attr.RAG_RULESET_VERSION: next(iter(rulesets)) if len(rulesets) == 1 else None,
+    }
+
+
 class PolicyRetrievalService:
     def __init__(
         self,
@@ -111,26 +121,47 @@ class PolicyRetrievalService:
         self._clock = clock or SystemClock()
 
     async def retrieve(self, query: PolicyQuery) -> RetrievalResult:
-        query_embedding: QueryEmbedding | None = None
-        if _needs_vector(query.method) and query.section_id is None:
-            if self._provider is None:
-                raise PolicyRetrievalError(
-                    f"Method {query.method.value} needs an embedding provider."
+        with span(
+            SpanName.RAG_POLICY_SEARCH,
+            SpanKindLabel.RETRIEVER,
+            {Attr.RAG_METHOD: query.method.value, Attr.RAG_TOP_K: query.top_k},
+        ) as search_span:
+            query_embedding: QueryEmbedding | None = None
+            if _needs_vector(query.method) and query.section_id is None:
+                if self._provider is None:
+                    raise PolicyRetrievalError(
+                        f"Method {query.method.value} needs an embedding provider."
+                    )
+                with span(
+                    SpanName.RAG_EMBED_QUERY,
+                    SpanKindLabel.EMBEDDING,
+                    {Attr.EMBEDDING_MODEL_NAME: self._provider.model_id},
+                ):
+                    vector = await self._provider.embed_query(query.text)
+                query_embedding = QueryEmbedding(
+                    self._provider.model_id, validate_embedding(vector, self._provider.dimension)
                 )
-            vector = await self._provider.embed_query(query.text)
-            query_embedding = QueryEmbedding(
-                self._provider.model_id, validate_embedding(vector, self._provider.dimension)
-            )
-        return await asyncio.to_thread(self.search, query, query_embedding)
+            result = await asyncio.to_thread(self.search, query, query_embedding)
+            record(search_span, lambda: _retrieval_attributes(result))
+        return result
 
     async def get_section(
         self, section_id: str, *, as_of: datetime | None = None
     ) -> tuple[PolicyEvidence, ...]:
         """Exact rule lookup (no embedding call). Raises ``PolicySectionNotFoundError``."""
-        query = PolicyQuery(
-            text=section_id, section_id=section_id, as_of=as_of, method=RetrievalMethod.EXACT
-        )
-        result = await asyncio.to_thread(self.search, query, None)
+        with span(SpanName.RAG_SECTION_LOOKUP, SpanKindLabel.RETRIEVER) as lookup_span:
+            query = PolicyQuery(
+                text=section_id, section_id=section_id, as_of=as_of, method=RetrievalMethod.EXACT
+            )
+            result = await asyncio.to_thread(self.search, query, None)
+            # A missing section is an expected business answer, not an operational failure.
+            record(
+                lookup_span,
+                lambda: {
+                    Attr.RAG_SECTION_FOUND: bool(result.evidence),
+                    **_retrieval_attributes(result),
+                },
+            )
         if not result.evidence:
             raise PolicySectionNotFoundError(f"No active policy section {query.section_id}.")
         return result.evidence

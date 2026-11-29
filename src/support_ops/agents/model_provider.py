@@ -20,7 +20,8 @@ class ProviderConfigError(RuntimeError):
 
 
 def configure_agents_sdk() -> None:
-    # The SDK's default trace exporter targets OpenAI's platform; tracing is set up in Phase 6/7.
+    # The SDK's default trace exporter targets OpenAI's platform, so SDK tracing stays off.
+    # Repository-owned OpenTelemetry spans (support_ops.observability) cover model calls.
     set_tracing_disabled(True)
 
 

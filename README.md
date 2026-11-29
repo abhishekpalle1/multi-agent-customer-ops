@@ -4,7 +4,7 @@ Policy-grounded multi-agent orchestration for transaction-safe customer operatio
 The design is specified in [docs/architecture.md](docs/architecture.md); build status is
 tracked in [docs/progress.md](docs/progress.md).
 
-**Current phase: 7 (offline evaluation harness).**
+**Current phase: 8 (observability and agent tracing).**
 Phase 0 provides configuration, PostgreSQL + pgvector connectivity, Alembic, `GET /health`,
 the Gemini provider smoke test, and CI. Phase 1 adds the deterministic domain layer
 (`src/support_ops/domain/`: enums, Pydantic contracts, refund calculator, executable policy
@@ -27,6 +27,21 @@ Use the in-process orchestrator entry point in
 It runs exactly five agents (Triage, Order, Policy, Resolution, Action) through the
 Agents SDK runtime adapter while keeping all business authority in deterministic services
 and the Phase 5 `ToolRegistry`.
+
+## Observability (Phase 8)
+
+Optional OpenTelemetry tracing of customer operations and eval cases (agents, model calls,
+tools, retrieval, authorization, execution, provider calls), exported over OTLP/HTTP to a local
+[Arize Phoenix](https://github.com/Arize-ai/phoenix) started through `uvx` (pinned version,
+never a project dependency). Tracing is off by default (`TRACING_ENABLED=false`); telemetry is
+derived, non-authoritative and never contains customer text, business IDs, amounts or secrets.
+See [docs/observability.md](docs/observability.md).
+
+| Task | Windows | Linux / Codespaces |
+|---|---|---|
+| Start local Phoenix (foreground) | `.\tasks.ps1 observability-start` | `make observability-start` |
+| Trace offline smoke case into Phoenix | `.\tasks.ps1 observability-smoke` | `make observability-smoke` |
+| Trace one offline eval case | `.\tasks.ps1 trace-eval-case EVAL-AUT-10` | `make trace-eval-case CASE=EVAL-AUT-10` |
 
 ## Prerequisites
 

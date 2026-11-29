@@ -66,6 +66,18 @@ from support_ops.config import Settings
 from support_ops.domain.actions import AuthorizationResult
 from support_ops.domain.enums import EscalationReasonCode, Role
 from support_ops.domain.models import AuthContext, DomainModel
+from support_ops.observability import records as telemetry_records
+from support_ops.observability.attributes import Attr, EventName, SpanKindLabel, SpanName
+from support_ops.observability.model_hooks import ModelTelemetry
+from support_ops.observability.redaction import safe_error_type
+from support_ops.observability.tracing import (
+    Span,
+    add_event,
+    current_span,
+    mark_error,
+    span,
+)
+from support_ops.observability.tracing import record as record_telemetry
 from support_ops.services.clock import Clock
 from support_ops.tools.context import TRACE_ID_PATTERN, ToolServices
 from support_ops.tools.registry import ToolRegistry
@@ -134,11 +146,16 @@ class CustomerOperationOrchestrator:
             run_tool_budget=self.limits.run_tool_budget,
         )
         progress = _RunProgress()
-        try:
-            await self._run_route(request, scope, progress)
-            return await self._finish(scope, progress, started)
-        except Exception:
-            return self._contained_failure(scope, progress, started)
+        with span(SpanName.CUSTOMER_OPERATION, SpanKindLabel.CHAIN) as root:
+            contained: Exception | None = None
+            try:
+                await self._run_route(request, scope, progress)
+                result = await self._finish(scope, progress, started)
+            except Exception as exc:
+                contained = exc
+                result = self._contained_failure(scope, progress, started)
+            _observe_operation(root, result, contained)
+            return result
 
     # --- routes -------------------------------------------------------------------------
 
@@ -240,20 +257,21 @@ class CustomerOperationOrchestrator:
         Resolution, then (ACTION_REQUEST only) Action when execution is permitted."""
         stages = self._stages()
         answer_customer = route is RouteKind.ORDER_POLICY_INFO
-        order, policy = await asyncio.gather(
-            stages.run_agent(
-                scope,
-                AgentName.ORDER_AGENT,
-                specialist_input(request.message, triage, answer_customer=answer_customer),
-                OrderAgentResult,
-            ),
-            stages.run_agent(
-                scope,
-                AgentName.POLICY_AGENT,
-                specialist_input(request.message, triage, answer_customer=answer_customer),
-                PolicyAgentResult,
-            ),
-        )
+        with span(SpanName.ORDER_POLICY_PARALLEL, SpanKindLabel.CHAIN):
+            order, policy = await asyncio.gather(
+                stages.run_agent(
+                    scope,
+                    AgentName.ORDER_AGENT,
+                    specialist_input(request.message, triage, answer_customer=answer_customer),
+                    OrderAgentResult,
+                ),
+                stages.run_agent(
+                    scope,
+                    AgentName.POLICY_AGENT,
+                    specialist_input(request.message, triage, answer_customer=answer_customer),
+                    PolicyAgentResult,
+                ),
+            )
         progress.add(order.record)
         progress.add(policy.record)
         progress.record_output(order=order.output, policy=policy.output)
@@ -308,6 +326,7 @@ class CustomerOperationOrchestrator:
             return
         progress.run_error = verify_resolution(result.kind, action_mode=action_mode)
         if progress.run_error is not None:
+            _verification_failed(StageName.RESOLUTION, progress.run_error)
             return
         if result.kind is ResolutionKind.NEEDS_CLARIFICATION:
             progress.clarification = result.clarification_question
@@ -317,6 +336,7 @@ class CustomerOperationOrchestrator:
             # The escalation must be a captured tool result, not the agent's claim.
             if scope.escalation is None:
                 progress.run_error = RunErrorCode.UNVERIFIED_AGENT_OUTPUT
+                _verification_failed(StageName.RESOLUTION, progress.run_error)
                 return
             progress.escalation = build_escalation_ref(
                 scope.escalation, source=scope.escalation_source
@@ -325,6 +345,7 @@ class CustomerOperationOrchestrator:
             return
         if result.kind is ResolutionKind.PROPOSED and scope.authorization is None:
             progress.run_error = RunErrorCode.UNVERIFIED_AGENT_OUTPUT
+            _verification_failed(StageName.RESOLUTION, progress.run_error)
             return
         authorization = scope.authorization
         if authorization is not None and authorization.execution_permitted:
@@ -361,7 +382,7 @@ class CustomerOperationOrchestrator:
         self, scope: OperationRunScope, order: OrderAgentResult
     ) -> RunErrorCode | None:
         captured = scope.captured_order(StageName.ORDER)
-        return verify_order(
+        error = verify_order(
             order,
             verified_order_id=captured.order_id if captured is not None else None,
             verified_item_ids=(
@@ -369,15 +390,21 @@ class CustomerOperationOrchestrator:
             ),
             dependency_failed=scope.dependency_failed(StageName.ORDER),
         )
+        if error is not None:
+            _verification_failed(StageName.ORDER, error)
+        return error
 
     def _verify_policy(
         self, scope: OperationRunScope, policy: PolicyAgentResult
     ) -> RunErrorCode | None:
-        return verify_policy(
+        error = verify_policy(
             policy,
             retrieved_section_ids=scope.retrieved_section_ids(StageName.POLICY),
             dependency_failed=scope.dependency_failed(StageName.POLICY),
         )
+        if error is not None:
+            _verification_failed(StageName.POLICY, error)
+        return error
 
     async def _escalate(
         self,
@@ -469,6 +496,28 @@ class CustomerOperationOrchestrator:
         return StageRunner(runtime=self.runtime, clock=self.clock, limits=self.limits)
 
 
+def _verification_failed(stage: StageName, error: RunErrorCode) -> None:
+    """Telemetry-only marker on the operation span; the decision was already made."""
+    add_event(
+        current_span(),
+        EventName.VERIFICATION_FAILED,
+        {Attr.STAGE: stage.value, Attr.ERROR_CODE: error.value},
+    )
+
+
+def _observe_operation(
+    root: Span, result: CustomerOperationResult, contained: Exception | None
+) -> None:
+    """Derived view of the authoritative result; never changes it."""
+    record_telemetry(root, lambda: telemetry_records.operation_attributes(result))
+    if contained is not None:
+        mark_error(root, safe_error_type(contained))
+    elif result.error_code is not None and telemetry_records.is_operational_run_error(
+        result.error_code
+    ):
+        mark_error(root, result.error_code.value)
+
+
 def build_customer_operation_orchestrator(
     settings: Settings,
     registry: ToolRegistry,
@@ -478,7 +527,11 @@ def build_customer_operation_orchestrator(
 ) -> CustomerOperationOrchestrator:
     """Production wiring. ``registry`` stays a parameter so the Phase 7 harness can inject
     its evaluation registry."""
-    runtime = OpenAIAgentsRuntime(model=build_chat_model(settings), registry=registry)
+    runtime = OpenAIAgentsRuntime(
+        model=build_chat_model(settings),
+        registry=registry,
+        model_telemetry=ModelTelemetry(model_name=settings.agent_model or ""),
+    )
     return CustomerOperationOrchestrator(
         runtime=runtime,
         registry=registry,
