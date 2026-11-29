@@ -49,6 +49,7 @@ def _call(
         tool_class=tool_class,
         side_effect=SideEffect.INTERNAL_WRITE,
         permission=ToolPermission.ALLOWED,
+        handler_invoked=True,
         llm_supplied_args=args,
         rejected_arg_fields=(),
         trusted_injected_args=(),

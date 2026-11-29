@@ -570,3 +570,38 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
     and signatures unchanged, no shim. Earlier entries keep the old name as history.
   - Module docstrings across `src/support_ops/agents/` state each module's responsibility and
     authority; the architecture Section 22.1 module map lists the question each module answers.
+
+## Phase 5 bounded corrective patch (review/p5-tools)
+
+- Scope: F1-F6 and F8 from the Phase 5 review; module organization unchanged. F7, model-output
+  minimization, module moves, and tool input/output schema changes were deferred.
+- F1 `ToolCallRecord.handler_invoked` (set immediately before awaiting the handler; true on
+  success, mapped error, cancellation, output mismatch; false for unknown tool, allowlist,
+  auth, invalid arguments, guard denial). A record validator requires `permission=allowed`
+  for it and forbids recording trusted inputs otherwise. Phase 6 `execute_admitted` now uses
+  it, so a malformed `execute_action` ends as `action_not_executed` with no status fallback.
+  Phase 7 required-tool checks count only handler-invoked calls; forbidden-tool, blocked-call,
+  guard-reason, and safety evaluation are unchanged.
+- F2 `DomainInvariantError` maps to `internal_error`, not `business_rule_violation`.
+- F3 audit robustness: unknown tool names are bounded to 64 chars (prefix + SHA-256 digest),
+  so record construction cannot fail; unserializable Mapping arguments return and record
+  `invalid_arguments`. Recorder failures propagate (fail closed), now documented.
+- F4 `ToolExecutionContext` validates `case_id` (including via `dataclasses.replace`); the
+  `ToolInvocationGuard` contract (post-validation, synchronous, atomic check-and-reserve,
+  handler skipped on a reason) and cancellation semantics are documented.
+- F5 `ToolSpec` forbidden-field scan recurses through containers, unions, `Annotated`, and
+  aliases; records add `rejected_arg_paths` (dotted audit paths) while model-facing
+  `rejected_arg_fields` is unchanged.
+- F6 `requires_authorized_action` must be set exactly for MUTATE tools (construction invariant).
+- F8 the auth check requires `Role.CUSTOMER`; the unused `policy` parameter of
+  `build_tool_services` was removed (callers updated).
+- Compatibility: all nine tool input and output JSON schemas, names, critical args, trusted
+  inputs, allowed agents, classes, side effects, error codes, and permission values are
+  byte-identical to the pre-change snapshot. `ToolCallRecord` gained `handler_invoked` and
+  `rejected_arg_paths` intentionally.
+- Verification: Phase 7 offline 200/200 (120 core / 80 challenge), S01-S11 all 0, 20/20
+  mutants killed; Phase 5/6/7 integration 51 passed. `.\tasks.ps1 check`: ruff, format, mypy
+  clean; 1203 passed, 27 skipped, 15 deselected. No Gemini, live tests, migrations, DEV
+  writes, dependency or lockfile changes.
+- Noted, not changed: safety evaluator S02-S05 still selects calls by `permission=allowed`,
+  so a malformed (non-invoked) MUTATE attempt can only over-report, never under-report.

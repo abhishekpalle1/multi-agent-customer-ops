@@ -650,6 +650,45 @@ async def test_guard_denied_execute_is_not_admitted_and_reports_action_not_execu
 
 
 @pytest.mark.asyncio
+async def test_malformed_execute_is_not_admitted_and_reports_action_not_executed() -> None:
+    """F1: an execute_action rejected for invalid arguments never reached the handler, so it
+    must be treated exactly like a guard-denied execute, not as an admitted one."""
+    handler_calls = 0
+
+    async def _execute(_context: Any, _args: Any) -> Any:
+        nonlocal handler_calls
+        handler_calls += 1
+        return h.execution()
+
+    status = h.StubActionStatus()
+    runtime = ScriptedAgentRuntime(
+        h.action_request_scripts(
+            action_steps=[
+                ToolCall(
+                    "execute_action",
+                    json.dumps({"action_id": h.ACTION_ID, "amount": "1.00"}),
+                    "call-exec",
+                ),
+                Output(ActionAgentResult(kind=ActionAgentKind.EXECUTED, summary="Done.")),
+            ]
+        )
+    )
+    result = await h.orchestrator(
+        runtime,
+        registry=_allow_registry(_execute),
+        tool_services=h.services(action_status=status),
+    ).run(h.request())
+
+    executes = [record for record in result.tool_calls if record.tool_name == "execute_action"]
+    assert [(r.permission.value, r.handler_invoked) for r in executes] == [("allowed", False)]
+    assert handler_calls == 0
+    assert result.outcome is RunOutcome.INTERNAL_ERROR
+    assert result.error_code is RunErrorCode.ACTION_NOT_EXECUTED
+    assert status.calls == 0
+    assert all(stage.stage is not StageName.ACTION_STATUS_CHECK for stage in result.stages)
+
+
+@pytest.mark.asyncio
 async def test_duplicate_of_supervisor_approved_action_executes_once() -> None:
     """Phase 3 authority: execution_permitted iff the stored action is AUTHORIZED, whatever
     the historical decision; a duplicate request for an approved action may execute it."""

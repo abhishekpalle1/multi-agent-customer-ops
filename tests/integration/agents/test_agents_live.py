@@ -76,7 +76,6 @@ def live_tool_services(
         clock=clock,
         ids=SequentialIdGenerator("LIVE"),
         providers=fakes.as_providers(),
-        policy=None,
         policy_retrieval=retrieval,
     )
 

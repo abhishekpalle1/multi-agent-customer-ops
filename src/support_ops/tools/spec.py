@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from pydantic import BaseModel
 
@@ -50,6 +50,12 @@ class AuthRequirement(StrEnum):
 
 
 class TrustedInput(StrEnum):
+    """Trusted ``ToolExecutionContext`` values a handler reads.
+
+    These come from runtime context (authenticated identity, bound case, clock, stored
+    action plan), never from model arguments; input models cannot even declare such fields.
+    """
+
     CUSTOMER_ID = "customer_id"
     CASE_ID = "case_id"
     CURRENT_TIME = "current_time"
@@ -91,16 +97,42 @@ type Handler[InputT: DomainModel, OutputT: DomainModel] = Callable[
 
 
 def _all_model_field_names(model: type[BaseModel]) -> set[str]:
-    names = set(model.model_fields)
-    for field in model.model_fields.values():
-        annotation = getattr(field, "annotation", None)
+    """Field names and string aliases of ``model`` and every model nested in its fields,
+    including through containers, unions and ``Annotated``."""
+    names: set[str] = set()
+    seen: set[type[BaseModel]] = set()
+
+    def visit_model(current: type[BaseModel]) -> None:
+        if current in seen:
+            return
+        seen.add(current)
+        for name, field in current.model_fields.items():
+            names.add(name)
+            for alias in (field.alias, field.validation_alias):
+                if isinstance(alias, str):
+                    names.add(alias)
+            visit_annotation(field.annotation)
+
+    def visit_annotation(annotation: object) -> None:
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            names.update(_all_model_field_names(annotation))
+            visit_model(annotation)
+            return
+        for argument in get_args(annotation):
+            visit_annotation(argument)
+
+    visit_model(model)
     return names
 
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec[InputT: DomainModel, OutputT: DomainModel]:
+    """Static declaration of one LLM-facing capability.
+
+    ``requires_authorized_action`` is descriptive and marks exactly the MUTATE class: such a
+    tool acts on a stored, already-authorized action. The registry does not decide that
+    authority; ``ActionExecutionService`` and the caller's run guard do.
+    """
+
     name: ToolName
     description: str
     tool_class: ToolClass
@@ -122,6 +154,8 @@ class ToolSpec[InputT: DomainModel, OutputT: DomainModel]:
             self.side_effect is SideEffect.EXTERNAL_MUTATION
         ):
             raise ValueError("MUTATE tools must be exactly the external-mutation side effect.")
+        if self.requires_authorized_action != (self.tool_class is ToolClass.MUTATE):
+            raise ValueError("requires_authorized_action must be set exactly for MUTATE tools.")
         if len(self.description) > 1024:
             raise ValueError("Tool descriptions must be at most 1024 characters.")
         input_fields = set(self.input_model.model_fields)

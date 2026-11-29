@@ -28,7 +28,7 @@ from support_ops.tools.contracts import (
     SearchPolicyOutput,
 )
 from support_ops.tools.errors import ToolErrorCode
-from support_ops.tools.recorder import InMemoryToolRecorder, ToolCallRecord, ToolPermission
+from support_ops.tools.recorder import InMemoryToolRecorder, ToolCallRecord
 from support_ops.tools.registry import ToolRegistry
 from support_ops.tools.results import ToolResult, ToolResultStatus
 from support_ops.tools.spec import AgentName, ToolName
@@ -183,9 +183,9 @@ class OperationRunScope:
         return tuple(sorted(self.records(), key=lambda record: record.sequence))
 
     def execute_admitted(self) -> bool:
+        """Whether an ``execute_action`` call reached its handler (outcome may be unknown)."""
         return any(
-            record.tool_name == ToolName.EXECUTE_ACTION.value
-            and record.permission is ToolPermission.ALLOWED
+            record.tool_name == ToolName.EXECUTE_ACTION.value and record.handler_invoked
             for record in self.records()
         )
 

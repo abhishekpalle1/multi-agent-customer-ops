@@ -30,7 +30,10 @@ def evaluate_tools(
                 if call.tool_name in set(requirement.any_of)
                 and (requirement.agent is None or call.agent_name is requirement.agent)
             ]
-            if len(matched) < requirement.min_calls:
+            # A required tool is satisfied only by calls that reached the deterministic
+            # handler; invalid-argument rejections keep permission=allowed but do not count.
+            satisfied = [call for call in matched if call.handler_invoked]
+            if len(satisfied) < requirement.min_calls:
                 missing.append(requirement.any_of)
             if requirement.max_calls is not None and len(matched) > requirement.max_calls:
                 checks.append(

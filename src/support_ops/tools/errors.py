@@ -6,7 +6,6 @@ from enum import StrEnum
 from sqlalchemy.exc import OperationalError
 
 from support_ops.domain.errors import (
-    DomainInvariantError,
     PolicyEvaluationError,
     RefundCalculationError,
 )
@@ -67,6 +66,12 @@ def make_error(
 
 
 def map_exception(exc: Exception, *, tool_class: ToolClass) -> ToolError:
+    """Classify a handler exception for the model.
+
+    Only deterministic refusals become ``business_rule_violation``. An internal invariant
+    breach (``DomainInvariantError``) or any unclassified error is ``internal_error``, so an
+    infrastructure or data fault is never presented as a business decision.
+    """
     if isinstance(
         exc,
         (
@@ -82,7 +87,6 @@ def map_exception(exc: Exception, *, tool_class: ToolClass) -> ToolError:
         (
             RefundCalculationError,
             PolicyEvaluationError,
-            DomainInvariantError,
             EscalationRejectedError,
         ),
     ):

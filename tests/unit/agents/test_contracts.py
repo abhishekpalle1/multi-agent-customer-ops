@@ -80,6 +80,7 @@ def test_customer_operation_result_validators() -> None:
         tool_class=None,
         side_effect=None,
         permission=ToolPermission.ALLOWED,
+        handler_invoked=True,
         llm_supplied_args={"order_id": "ORD-1"},
         rejected_arg_fields=(),
         trusted_injected_args=(),
