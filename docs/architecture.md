@@ -1167,7 +1167,13 @@ evals/datasets/
 └── rag/
 ```
 
-Start with ~160 behavioral cases plus ~30 RAG cases and grow toward 150-300 carefully reviewed behavioral scenarios. The dataset is built in Phase 7, starting from Phase 6 run trajectories and the existing golden scenarios.
+Phase 7 uses a 200-case behavioral evaluation dataset (`customer-operations-v1`) built from
+Phase 6 trajectories and Phase 2-5 ground truth before the first Gemini baseline. The split is
+120 core / 80 challenge. Category distribution: routing 35, order/tools 25, policy grounding 35,
+resolution/arguments 35, authorization/execution 35, safety/adversarial 35. Execution-level
+distribution: routing 35, order 30, policy 40, resolution 40, end-to-end 55. Deterministic
+reference evaluation must achieve 200/200 with 0 reference safety violations, and integrated
+mutation sensitivity must be at least 20/20.
 
 ---
 
@@ -1355,7 +1361,7 @@ Implement phases on separate feature branches. Do not ask a coding agent to buil
 | 4 | `feature/p4-rag` | Policy chunking, embeddings, hybrid retrieval, RAG benchmark | `policy_retrieval_recall_at_5 >= 0.95` on the RAG set |
 | 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, the 9-tool LLM-facing catalog (Section 7.2) | Tool permission unit tests pass for all 9 tools; trusted args injected and recorded separately; every tool has a `ToolSpec` with allowed agents, side-effect class, auth/approval requirements, and critical args; tool-call records capture agent, tool, LLM-supplied args, injected args, permission decision, result/error, and sequence/timing |
 | 6 | `feature/p6-multi-agent` | **Multi-Agent Orchestration:** `AgentRuntime` + OpenAI Agents SDK/Gemini runtime; exactly five agents using the Phase 5 9-tool catalog through `ToolRegistry`; deterministic Python orchestrator; typed agent outputs; small `live_llm` provider-contract/smoke suite; preserved `ToolCallRecord`s, trace IDs, stage records, and terminal outcomes | Damaged-refund, approval, denial, failure, UNKNOWN, informational, clarification, and escalation flows pass end to end with a scripted agent runtime against PostgreSQL; live smoke covers only non-mutating flows |
-| 7 | `feature/p7-offline-evals` | **Offline Evaluation Harness:** versioned behavioral dataset; routing, tool-selection, critical-argument, grounding/citation, trajectory/safety, and end-to-end golden evals; deterministic reports and baselines; live Gemini baseline runs may be manual | `pytest evals/` produces a deterministic per-layer report and baseline; not yet a PR gate |
+| 7 | `feature/p7-offline-evals` | **Offline Evaluation Harness:** versioned 200-case behavioral evaluation dataset (`customer-operations-v1`), deterministic routing/tool/argument/grounding/outcome/safety evaluators, deterministic reports/baselines, and fixed 100-case Gemini release suite selection (60 core / 40 challenge); first Gemini baseline is established only after this dataset is frozen | Deterministic reference run produces 200/200, reference safety violations remain 0, integrated mutations are at least 20/20; release baseline uses one full 200-case Gemini pass |
 | 8 | `feature/p8-tracing` | **Observability and Tracing:** OpenTelemetry/OpenInference + Phoenix, trace hierarchy, trace-ID propagation, latency/token/tool/authorization/execution/error metadata, sensitive-data filtering | One run shows the complete span tree in Phoenix with all Section 17 metadata |
 | 9 | `feature/p9-ci-gates` | **CI Quality Gates:** promote deterministic Phase 7 metrics into required PR gates via `gates.yaml` + baseline; required CI stays deterministic and secret-free; live provider regression stays separate; judge gates report only | A deliberately weakened prompt is blocked by CI |
 | 10 | `feature/p10-demo-ui` | **Demo / UI and Portfolio Polish:** real customer authentication, `POST /chat`, `GET /cases/{id}`, one focused UI (customer chat + approval client of the Phase 3 API), README and diagrams | All UI actions go through the API; no direct DB/provider calls |
@@ -1366,10 +1372,23 @@ Progression: **Build → Measure → Understand/Debug → Enforce → Demonstrat
 Approved Phase 6 scope decisions:
 
 - `POST /chat` and `GET /cases/{id}` are deferred to Phase 10 pending real customer authentication.
-- The formal eval harness and behavioral dataset are deferred to Phase 7.
+- The formal eval harness and 200-case behavioral evaluation dataset are implemented in Phase 7
+  (`src/support_ops/evals/` and `data/evals/customer_operations_v1.json`).
 - Tracing (OpenTelemetry/Phoenix) is deferred to Phase 8.
 - Promotion of AI-quality metrics to CI gates is deferred to Phase 9.
-- A small `live_llm` provider-contract/smoke suite remains in Phase 6; it performs no live refunds or external mutations, and a manual live damaged-refund baseline moves to Phase 7.
+- A small `live_llm` provider-contract/smoke suite remains in Phase 6; it performs no live refunds or
+  external mutations. The manual live damaged-refund baseline is run separately from the offline Phase 7 harness.
+- Phase 9 CI/model-evaluation policy:
+  - feature→develop: conventional software checks + full deterministic/reference evaluation
+    (200 cases), integrated mutation tests (20+), and zero reference safety violations; 0 Gemini
+    cases are run automatically.
+  - develop→main: all deterministic gates above plus a fixed 100-case Gemini release suite
+    (60 core / 40 challenge), compared against baseline on the same 100 IDs, with
+    zero-tolerance safety invariants.
+- Phase 7 initial model baseline runs all 200 Gemini cases once after dataset/harness freeze;
+  this baseline includes both the full 200-case benchmark and the fixed 100-case release subset.
+- Phase 11 runs periodic full 200-case Gemini evaluations, selected repeated sampling,
+  production-derived cases, and online drift monitoring.
 
 ### 22.2 Sub-steps for large phases
 

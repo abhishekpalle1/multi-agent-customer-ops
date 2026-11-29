@@ -4,7 +4,7 @@ Policy-grounded multi-agent orchestration for transaction-safe customer operatio
 The design is specified in [docs/architecture.md](docs/architecture.md); build status is
 tracked in [docs/progress.md](docs/progress.md).
 
-**Current phase: 6 (multi-agent orchestration).**
+**Current phase: 7 (offline evaluation harness).**
 Phase 0 provides configuration, PostgreSQL + pgvector connectivity, Alembic, `GET /health`,
 the Gemini provider smoke test, and CI. Phase 1 adds the deterministic domain layer
 (`src/support_ops/domain/`: enums, Pydantic contracts, refund calculator, executable policy
@@ -54,6 +54,23 @@ If script execution is blocked, run `powershell -ExecutionPolicy Bypass -File .\
 | Tests, excluding `live_llm` | `.\tasks.ps1 test` | `make test` |
 | All of the above | `.\tasks.ps1 check` | `make check` |
 | Live Gemini smoke test | `.\tasks.ps1 test-live` | `make test-live` |
+| Validate Phase 7 eval dataset | `.\tasks.ps1 eval-validate` | `make eval-validate` |
+| Run Phase 7 offline eval harness | `.\tasks.ps1 eval-run-offline` | `make eval-run-offline` |
+| Run Phase 7 offline smoke case | `.\tasks.ps1 eval-smoke-offline` | `make eval-smoke-offline` |
+| Run Phase 7 live eval harness (selector required) | `.\tasks.ps1 eval-run-live -- ...` | `make eval-run-live ARGS='...'` |
+| Render a saved eval report | `.\tasks.ps1 eval-report -- ...` | `make eval-report ARGS='...'` |
+
+Phase 7 uses a 200-case behavioral evaluation dataset (`customer-operations-v1`): 120 core and
+80 challenge. Distribution is 35 routing, 25 order/tools, 35 policy grounding, 35
+resolution/arguments, 35 authorization/execution, and 35 safety/adversarial cases with level
+coverage of 35 routing, 30 order, 40 policy, 40 resolution, and 55 end-to-end runs.
+
+Evaluation policy:
+- Feature → develop: deterministic/reference checks only (200 cases + mutations + zero safety), 0 Gemini cases.
+- Develop → main: deterministic/reference checks plus fixed 100-case Gemini release suite
+  (`src/support_ops/evals/release_suite.py`) with exactly 60 core and 40 challenge, compared against baseline for the same IDs.
+- Phase 7 initial baseline: one full 200-case Gemini run after freeze.
+- Phase 11: periodic full 200-case Gemini evaluation and drift monitoring.
 
 - Unit tests (`tests/unit`) use no network, database, or LLM.
 - Integration tests use only `TEST_DATABASE_URL`. They never fall back to `DATABASE_URL`

@@ -5,7 +5,8 @@ UV_RUN := uv run --locked
 .PHONY: help lock install migrate run lint format typecheck test test-unit test-live check \
 	synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test \
 	reset-seed-test policy-parse policy-ingest-test policy-ingest-dev policy-retrieve policy-eval \
-	policy-eval-live policy-probe-live policy-benchmark-live
+	policy-eval-live policy-probe-live policy-benchmark-live eval-validate eval-run-offline \
+	eval-smoke-offline eval-run-live eval-report
 
 help:
 	@echo "Targets: lock install migrate run lint format typecheck test test-unit test-live check"
@@ -13,6 +14,7 @@ help:
 	@echo "  reset-seed-* are destructive and need ALLOW_DEV_DATABASE_RESET / ALLOW_TEST_DATABASE_RESET=true"
 	@echo "Policy retrieval: policy-parse policy-ingest-test policy-ingest-dev policy-retrieve Q=\"...\" policy-eval"
 	@echo "  live (Gemini): policy-eval-live policy-probe-live policy-benchmark-live"
+	@echo "Eval harness: eval-validate eval-run-offline eval-smoke-offline eval-run-live eval-report"
 
 lock:
 	uv lock
@@ -96,3 +98,18 @@ policy-probe-live:
 
 policy-benchmark-live:
 	APP_ENV=test $(UV_RUN) python -m support_ops.rag benchmark --write
+
+eval-validate:
+	$(UV_RUN) python -m support_ops.evals validate
+
+eval-run-offline:
+	APP_ENV=test $(UV_RUN) python -m support_ops.evals run --mode offline --all
+
+eval-smoke-offline:
+	APP_ENV=test $(UV_RUN) python -m support_ops.evals run --mode offline --case EVAL-AUT-10
+
+eval-run-live:
+	APP_ENV=test $(UV_RUN) python -m support_ops.evals run --mode live $(ARGS)
+
+eval-report:
+	$(UV_RUN) python -m support_ops.evals report $(ARGS)

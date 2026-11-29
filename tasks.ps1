@@ -13,12 +13,13 @@ param(
         'test', 'test-unit', 'test-live', 'check', 'synthetic-validate', 'synthetic-manifest',
         'phase3-expectations', 'seed-dev', 'reset-seed-dev', 'seed-test', 'reset-seed-test',
         'policy-parse', 'policy-ingest-test', 'policy-ingest-dev', 'policy-retrieve',
-        'policy-eval', 'policy-eval-live', 'policy-probe-live', 'policy-benchmark-live')]
+        'policy-eval', 'policy-eval-live', 'policy-probe-live', 'policy-benchmark-live',
+        'eval-validate', 'eval-run-offline', 'eval-smoke-offline', 'eval-run-live',
+        'eval-report')]
     [string]$Task = 'help',
 
-    # Query text for policy-retrieve.
-    [Parameter(Position = 1)]
-    [string]$Query = ''
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs = @()
 )
 
 Set-StrictMode -Version Latest
@@ -80,6 +81,13 @@ Policy retrieval (Phase 4; never run by check/test/migrate):
   policy-benchmark-live Live benchmark of all candidate dimensions (rolled back); writes
                         data/golden/policy_retrieval_benchmark.json only when a
                         configuration passes the live gate and is selected
+
+Phase 7 eval harness:
+  eval-validate       Validate data/evals/customer_operations_v1.json against Phase 2-5
+  eval-run-offline    Run offline eval harness against TEST_DATABASE_URL (rolled back)
+  eval-smoke-offline  Run required offline smoke case (EVAL-AUT-10)
+  eval-run-live       Run live eval harness against TEST_DATABASE_URL (forward args to CLI)
+  eval-report         Render an existing JSON eval report (forward args to CLI)
 '@ | Write-Host
 }
 
@@ -126,8 +134,8 @@ try {
         }
         'policy-ingest-dev' { Invoke-Uv run --locked python -m support_ops.rag ingest --target development }
         'policy-retrieve' {
-            if (-not $Query) { throw 'Usage: .\tasks.ps1 policy-retrieve "<query text>"' }
-            Invoke-Uv run --locked python -m support_ops.rag retrieve --target development --query $Query
+            if ($ExtraArgs.Count -eq 0) { throw 'Usage: .\tasks.ps1 policy-retrieve "<query text>"' }
+            Invoke-Uv run --locked python -m support_ops.rag retrieve --target development --query $ExtraArgs[0]
         }
         'policy-eval' {
             Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.rag eval --embeddings fake }
@@ -138,6 +146,19 @@ try {
         'policy-probe-live' { Invoke-Uv run --locked python -m support_ops.rag probe }
         'policy-benchmark-live' {
             Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.rag benchmark --write }
+        }
+        'eval-validate' { Invoke-Uv run --locked python -m support_ops.evals validate }
+        'eval-run-offline' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.evals run --mode offline --all }
+        }
+        'eval-smoke-offline' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.evals run --mode offline --case EVAL-AUT-10 }
+        }
+        'eval-run-live' {
+            Invoke-WithTestEnv { Invoke-Uv run --locked python -m support_ops.evals run --mode live @ExtraArgs }
+        }
+        'eval-report' {
+            Invoke-Uv run --locked python -m support_ops.evals report @ExtraArgs
         }
     }
 }
