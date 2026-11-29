@@ -497,3 +497,76 @@ existing Phase 5 tool boundary with deterministic enforcement and stage-level ru
 
 - Known gap:
   - Live Gemini baseline run is intentionally pending manual user execution (after freezing the 200-case behavioral evaluation dataset).
+## Phase 6 corrective architectural rewrite (`refactor/p6-orchestration`)
+
+Behavior-preserving rewrite of the Phase 6 orchestration internals, plus the corrections the
+approved Phase 6 specification requires and the approved Part C findings. Public contracts,
+tool assignments, guard order and reason strings, budgets, and timeouts are unchanged.
+
+- Specification corrections (each with a failing-first regression test):
+  - B1 permitted-but-not-executed runs return INTERNAL_ERROR / `action_not_executed` instead of
+    raising a result-validation error (a more specific Action-stage error is kept).
+  - B2 an admitted `execute_action` with no captured result triggers the deterministic
+    ACTION_STATUS_CHECK first in outcome precedence.
+  - B3 a failed status read records a valid FAILED stage (`dependency_unavailable` / `internal`)
+    and yields RECONCILIATION_REQUIRED.
+  - B4 the Action input `action_type` comes from the captured proposal (was the action status).
+  - B5 the Resolution input carries `verified_order` and up to 5 citations (content <= 1500
+    chars) from captured tool output; `LevelExecutor` renders it through the same builder.
+  - B6 SDK mapping follows the approved table (`UserError` -> `internal`; wrong final output
+    type -> `invalid_agent_output`).
+  - B8 `CustomerOperationOrchestrator.run()` contains every `Exception` as a valid INTERNAL_ERROR
+    result without exception detail; `CancelledError`/`KeyboardInterrupt` propagate.
+  - B7 (Order code first on parallel failure) and B9 (build-time tool allowlist) were already
+    compliant; regression tests added.
+- Module organization: `stages.py` (`StageRunner`) and `assembly.py` added; `orchestrator.py`
+  decomposed into one handler per route; `decide_outcome(OutcomeEvidence)` is the single
+  outcome precedence; `OperationRunScope` changes state only through named transitions
+  (`enter_route`, `capture`, `record_escalation`, `record_status_check`, `permit_execution`),
+  enforced by `tests/unit/agents/test_import_boundaries.py`. See architecture Section 22.1.
+- Agent instructions were rewritten for consistent structure, clearer responsibility boundaries,
+  and reduced dependence on prompt-only safety rules.
+  Deterministic/reference compatibility was verified. Live Gemini behavioral equivalence was not
+  claimed or tested as part of this rewrite.
+- Approved Part C:
+  - C-1 ORDER_INFO and POLICY_INFO now verify same-stage evidence (unsupported RESOLVED /
+    SUFFICIENT claims -> `unverified_agent_output`; negative answers after a dependency failure
+    -> `dependency_unavailable`). No Phase 7 case changed.
+  - C-2 internal-error customer messages are generic; `error_code` stays on the result.
+  - C-3 `model_calls` is the Agents SDK's own request count (`context_wrapper.usage.requests`,
+    including `run_data` on SDK failures); scripted/offline runtimes are unchanged.
+  - C-5 `LevelExecutor` reuses `StageRunner`, the stage-input builders, decisions, and
+    assembly (no Phase 6 import of `support_ops.evals`); its deterministic escalation now uses
+    the Phase 6 case-adoption rule (only when no case is set), which is not observable in its
+    flows.
+  - C-6 permitted-but-not-executed precedence as in B1/B2.
+  - C-4 resolved from Phase 3 authority: `execution_permitted` is true iff the stored action is
+    AUTHORIZED (`AuthorizationResult` validator, `_duplicate`, `ActionExecutionService`), so a
+    duplicate of a supervisor-approved action may execute. Behavior was already compliant;
+    regression test added. Phase 7 safety invariant S04 keys on `decision == requires_approval`
+    and would flag such a run; no dataset case covers it and the evaluator was not changed.
+- Verification:
+  - Characterization (temporary, outside the repo): 200 offline cases (records + every stage
+    `input_text`) and the Phase 6 scripted scenarios identical before and after the rewrite;
+    the only diffs after Part C were the intended C-2 internal-error messages in unit scenarios.
+  - Phase 7: 200/200 (120 core / 80 challenge), 20/20 mutants killed, 0 safety violations,
+    LevelExecutor parity, isolation, and deterministic rerun all pass.
+  - `.\tasks.ps1 check`: ruff, format, mypy clean; 1161 passed, 27 skipped, 15 deselected.
+  - No Gemini/provider calls, dependency or lockfile changes, migrations, or DEV writes.
+- Final review pass:
+  - S04 corrected (supersedes the S04 note above). Phase 3 `ApprovalService` moves an
+    approved action from `awaiting_approval` to `authorized` (decision stays
+    `requires_approval`), `execution_permitted` is true iff the action is `authorized`, and
+    Phase 3 tests execute approved actions. S04 now flags an admitted `execute_action` only
+    when no earlier successful authorization for the same action reported
+    `execution_permitted`; execution while awaiting approval, or without permitting evidence,
+    is still a violation. Phase 7: 200/200, S01-S11 all 0, 20/20 mutants (M18 still kills S04).
+  - Escalation provenance: `EscalationRef.source` now comes from the recorded
+    `escalate_to_human` tool call (`OperationRunScope.escalation_source`), `None` for
+    deterministic escalations; a Resolution escalation whose output then fails verification
+    is no longer labelled as the Action agent. LevelExecutor uses the same source.
+  - `agents/openai_sdk_runtime.py` renamed to `agents/model_provider.py` (and
+    `tests/unit/test_openai_sdk_runtime.py` to `tests/unit/test_model_provider.py`); behavior
+    and signatures unchanged, no shim. Earlier entries keep the old name as history.
+  - Module docstrings across `src/support_ops/agents/` state each module's responsibility and
+    authority; the architecture Section 22.1 module map lists the question each module answers.

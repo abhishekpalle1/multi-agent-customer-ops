@@ -1,4 +1,9 @@
-"""Phase 6 agent/orchestration contracts."""
+"""Contracts: the strict typed boundaries between agents and deterministic orchestration.
+
+Owns the agent output models, stage records, action/escalation/citation references, and the
+top-level ``CustomerOperationResult``. These models define data shape and invariants only;
+they make no business decisions and execute nothing.
+"""
 
 from decimal import Decimal
 from enum import StrEnum

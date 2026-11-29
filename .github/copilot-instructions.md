@@ -10,7 +10,7 @@ Read both before any task. If a request conflicts with architecture.md, stop and
 - MUTATE tools accept only an authorized `action_id`; never amount/customer/order.
 - Only `ActionAuthorizationService` authorizes; only `ActionExecutionService` executes.
 - Provider clients (AsyncOpenAI, OpenAIChatCompletionsModel) are created only in
-  `src/support_ops/agents/openai_sdk_runtime.py`. Use Gemini via its OpenAI-compatible
+  `src/support_ops/agents/model_provider.py`. Use Gemini via its OpenAI-compatible
   endpoint. Do not hard-code `gpt-*` models.
 - Do not add LiteLLM unless a later compatibility gap justifies it.
 - Never commit secrets; read them from environment variables.

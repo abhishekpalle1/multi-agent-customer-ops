@@ -10,7 +10,7 @@ is embedded independently, so input order never changes a text's vector.
   map), so paraphrase queries are expected to do poorly on it.
 - ``GeminiEmbeddingProvider``: the configured Gemini embedding model through the
   OpenAI-compatible endpoint. It receives an ``AsyncOpenAI`` client built by
-  ``support_ops.agents.openai_sdk_runtime`` (the only client-construction site), requests
+  ``support_ops.agents.model_provider`` (the only client-construction site), requests
   ``dimensions`` explicitly, and never logs keys, payloads, or input text.
 """
 

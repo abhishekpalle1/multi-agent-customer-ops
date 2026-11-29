@@ -1,4 +1,10 @@
-"""Agent runtime protocol and stage run types."""
+"""Runtime: what running an agent means.
+
+Defines the provider- and SDK-independent execution boundary between orchestration and an
+agent: ``AgentRuntime``, ``StageRequest``, ``StageRunResult``, and ``StageFailure``.
+Deterministic test runtimes and the Agents SDK runtime both implement it; this module must
+not depend on SDK details.
+"""
 
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
@@ -21,12 +27,14 @@ class StageRequest:
 class StageRunResult[TOutput]:
     output: TOutput
     model_calls: int
+    """Model requests the runtime observed for this stage (never inferred from turns)."""
 
 
 class StageFailure(Exception):  # noqa: N818
-    def __init__(self, code: RunErrorCode):
+    def __init__(self, code: RunErrorCode, *, model_calls: int = 0):
         super().__init__(code.value)
         self.code = code
+        self.model_calls = model_calls
 
 
 class AgentRuntime(Protocol):

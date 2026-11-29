@@ -10,7 +10,7 @@ import pytest
 from agents import Agent, Runner, ToolCallItem, function_tool
 from pydantic import BaseModel
 
-from support_ops.agents.openai_sdk_runtime import (
+from support_ops.agents.model_provider import (
     build_chat_model,
     configure_agents_sdk,
     create_embeddings,

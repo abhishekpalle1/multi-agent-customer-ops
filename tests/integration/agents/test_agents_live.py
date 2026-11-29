@@ -9,7 +9,7 @@ from sqlalchemy import Connection
 
 from support_ops.agents.contracts import PolicyAgentResult, StageName
 from support_ops.agents.definitions import OrchestrationLimits
-from support_ops.agents.openai_sdk_runtime import (
+from support_ops.agents.model_provider import (
     build_chat_model,
     build_policy_embedding_provider,
 )

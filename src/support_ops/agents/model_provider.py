@@ -1,8 +1,8 @@
-"""The only module that constructs LLM provider clients.
+"""Model provider: how Gemini and model infrastructure are constructed.
 
-Gemini is reached through Google's OpenAI-compatible endpoint: a custom ``AsyncOpenAI``
-client wrapped by the Agents SDK ``OpenAIChatCompletionsModel``. Model identifiers come
-exclusively from configuration.
+The single provider-construction boundary: builds the OpenAI-compatible Gemini client, the
+Agents SDK chat model, the embedding helpers, and the SDK provider configuration. Model
+identifiers come only from configuration. It performs no orchestration.
 """
 
 from collections.abc import Sequence
