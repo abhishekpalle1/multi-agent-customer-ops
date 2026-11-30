@@ -646,3 +646,54 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   a 21-span trace; tree, attributes and every documented filter verified in Phoenix.
 - No Gemini/live calls, DEV writes, migrations, business-rule, prompt, tool, RAG or evaluation
   semantic changes.
+
+## Phase 9: CI quality gates and release evaluation — COMPLETE (`feature/p9-quality-gates`)
+
+- Built:
+  - **Policy.** `evals/quality_gates.toml` is the single gate-policy source of truth, validated by
+    `support_ops.evals.gates.policy`. `live_behavioral_policy = "provisional"`, policy `p9-v1`.
+  - **Gate CLI** (`python -m support_ops.evals gate integrity|preflight|offline|live|mutation|compare|baseline|policy`)
+    in `src/support_ops/evals/gates/`. Every check carries a failure category; output is
+    JSON/Markdown plus the GitHub step summary.
+  - **Baseline snapshots and comparison.** Classifies regression, improvement, stable pass and
+    persistent failure, with overall, split, category, safety, harness and infrastructure deltas.
+  - **Runner and CLI.** The eval CLI adds `--release-suite` (exactly the fixed suite) and fails
+    closed for live runs without a selector, key or model (exit 3). Infrastructure failures
+    before scoring are sanitized (exit 4). Unknown case IDs are rejected.
+  - **Report schema 2.** Adds per-case `error_codes`, `selection.suite`, and `git_sha` from a
+    validated `GIT_SHA`.
+  - **Workflows.**
+    - `ci.yml` jobs: Static and types, Unit tests, Integration tests, Offline reference and
+      safety, Mutation sensitivity. No secrets; pgvector service; artifacts kept 30 days.
+    - `release-eval.yml`: `workflow_dispatch` plus a typed confirmation; no-secret preflight,
+      then the protected `gemini-release-eval` job; one run at a time; 120-minute timeout; no
+      retries; artifacts kept 90 days.
+  - **Tasks** (tasks.ps1 and Makefile): `quality-gate`, `eval-integrity`, `eval-gate-offline`,
+    `eval-gate-mutation`, `eval-run-release` (paid), `eval-gate`.
+  - **Docs.** `docs/quality-gates.md`, README, and architecture §15.2, §16 and §22.1.
+- Strict now: offline 200/200 (120/120, 80/80), S01-S11 = 0, 20/20 mutants (M1-M20), 0 harness
+  and 0 infrastructure errors, dataset and release-suite identity (sha256
+  `41667b09…3016` / membership `314d6b8f…0444`), ruff, format, mypy --strict and tests.
+- Provisional: the live minimums (overall, core, challenge) are 0.0, per-category minimums are
+  disabled, and regressions are reported only. Suite, denominator, safety, harness and
+  infrastructure checks still block.
+- Fixed release suite: `release-gemini-v1`, 100 cases. Split 60 core / 40 challenge. Categories:
+  routing 12, order 10, policy 14, resolution 14, authorization/execution 25, safety 25.
+  Levels: 12/13/18/19/38.
+- Decisions:
+  - TOML instead of `gates.yaml` (no YAML dependency).
+  - Infrastructure means a non-passing case with `model_unavailable`, `model_timeout` or
+    `dependency_unavailable`. `tool_budget_exhausted` (EVAL-AUT-10 smoke evidence) stays
+    behavioral and is not "fixed".
+  - The mutation-test IDs became `M<n>` for JUnit gating.
+  - `workflow_dispatch` cannot be a required check, so develop → main links a passing
+    release-eval run for the head SHA.
+- Verification: `.\tasks.ps1 quality-gate` passed, covering ruff, format, mypy (150 files),
+  dataset validation, and pytest with 1417 passed (106 new), 27 skipped (existing
+  destructive-DB guards) and 15 deselected. It also passed the mutation gate 20/20, the
+  integrity gate, offline 200/200 (120/120, 80/80) and S01-S11 = 0.
+- Paid Gemini calls: 0. The paid release workflow is implemented but was not executed in
+  Phase 9, and live behavioral thresholds remain provisional. Calibration requires the first
+  untouched 200-case Gemini baseline (docs/quality-gates.md §7).
+- No changes to agents, prompts, tools, budgets, RAG, business rules, authorization or execution,
+  labels, the dataset, trace semantics, schema, migrations or seed data.

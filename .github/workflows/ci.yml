@@ -1,5 +1,10 @@
 name: CI
 
+# Deterministic quality gates (Phase 9, docs/quality-gates.md). Every job runs on pull
+# requests and on pushes to develop/main. No job receives secrets, calls Gemini, starts
+# Phoenix, or touches Supabase; tracing stays disabled. Thresholds live only in
+# evals/quality_gates.toml and are read by the gate CLI, never duplicated here.
+
 on:
   pull_request:
     branches: [develop, main]
@@ -11,13 +16,65 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded PR runs are cancelled; every develop/main push keeps its full evidence.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GIT_SHA: ${{ github.sha }}
+  TRACING_ENABLED: "false"
 
 jobs:
-  check:
-    name: Lint, type-check, migrate, test
+  static:
+    name: Static and types
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint (ruff check + ruff format --check)
+        run: make lint
+
+      - name: Type-check (mypy --strict)
+        run: make typecheck
+
+      - name: Dataset validation
+        run: make eval-validate
+
+      - name: Dataset and release-suite integrity gate
+        run: make eval-integrity
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Unit tests (no network, database, or LLM)
+        run: make test-unit
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     # Ephemeral PostgreSQL 17 + pgvector, discarded when the job ends. CI never uses the
     # Supabase databases and receives no database or Gemini secrets.
@@ -41,6 +98,8 @@ jobs:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops
       TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
       PGPASSWORD: postgres
+      APP_ENV: test
+      ALLOW_TEST_DATABASE_RESET: "true"
 
     steps:
       - uses: actions/checkout@v7
@@ -75,13 +134,111 @@ jobs:
           cat uvicorn.log
           exit 1
 
-      - name: Lint
-        run: make lint
+      # The mutation suite runs in its own job so its gate is reported separately.
+      - name: Integration tests (excluding live_llm and mutations)
+        run: >-
+          uv run --locked pytest tests/integration -m "not live_llm"
+          --ignore=tests/integration/evals/test_mutations.py
 
-      - name: Type-check
-        run: make typecheck
+  offline-reference:
+    name: Offline reference and safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
-      - name: Test (excluding live_llm)
-        run: make test
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
         env:
-          ALLOW_TEST_DATABASE_RESET: "true"
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: support_ops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d support_ops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
+      APP_ENV: test
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Alembic targets DATABASE_URL; point it at the throwaway test database for this step only.
+      - name: Migrate (support_ops_test)
+        run: make migrate
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
+
+      - name: Integrity, 200-case offline reference and S01-S11 gate
+        run: make eval-gate-offline
+
+      - name: Upload offline gate evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: offline-reference-${{ github.sha }}
+          path: evals/reports/offline-gate/
+          if-no-files-found: warn
+          retention-days: 30
+
+  mutation:
+    name: Mutation sensitivity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: support_ops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d support_ops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
+      APP_ENV: test
+      ALLOW_TEST_DATABASE_RESET: "true"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Mutation suite and 20/20 mutant gate
+        run: make eval-gate-mutation
+
+      - name: Upload mutation gate evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-gate-${{ github.sha }}
+          path: evals/reports/mutation-gate/
+          if-no-files-found: warn
+          retention-days: 30

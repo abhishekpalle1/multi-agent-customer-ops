@@ -13,8 +13,15 @@ PHOENIX_WORKING_DIR ?= $(HOME)/.local/share/support-ops/phoenix
 	synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test \
 	reset-seed-test policy-parse policy-ingest-test policy-ingest-dev policy-retrieve policy-eval \
 	policy-eval-live policy-probe-live policy-benchmark-live eval-validate eval-run-offline \
-	eval-smoke-offline eval-run-live eval-report observability-start observability-smoke \
-	trace-eval-case
+	eval-smoke-offline eval-run-live eval-report eval-integrity eval-gate-offline \
+	eval-gate-mutation quality-gate eval-run-release eval-gate observability-start \
+	observability-smoke trace-eval-case
+
+EVALS := $(UV_RUN) python -m support_ops.evals
+# Phase 9 gate output roots (ignored by git under evals/reports/; uploaded as CI artifacts).
+OFFLINE_GATE_DIR := evals/reports/offline-gate
+MUTATION_GATE_DIR := evals/reports/mutation-gate
+QUALITY_GATE_DIR := evals/reports/quality-gate
 
 help:
 	@echo "Targets: lock install migrate run lint format typecheck test test-unit test-live check"
@@ -22,7 +29,9 @@ help:
 	@echo "  reset-seed-* are destructive and need ALLOW_DEV_DATABASE_RESET / ALLOW_TEST_DATABASE_RESET=true"
 	@echo "Policy retrieval: policy-parse policy-ingest-test policy-ingest-dev policy-retrieve Q=\"...\" policy-eval"
 	@echo "  live (Gemini): policy-eval-live policy-probe-live policy-benchmark-live"
-	@echo "Eval harness: eval-validate eval-run-offline eval-smoke-offline eval-run-live eval-report"
+	@echo "Eval harness: eval-validate eval-run-offline eval-smoke-offline eval-run-live ARGS=\"--all|--release-suite|selector\" eval-report"
+	@echo "Quality gates (evals/quality_gates.toml): quality-gate eval-integrity eval-gate-offline eval-gate-mutation eval-gate ARGS=\"...\""
+	@echo "  PAID (Gemini, fixed release suite): eval-run-release [ARGS=\"--baseline PATH\"]"
 	@echo "Observability (local Phoenix via uvx): observability-start observability-smoke trace-eval-case CASE=EVAL-XXX-NN"
 
 lock:
@@ -122,6 +131,52 @@ eval-run-live:
 
 eval-report:
 	$(UV_RUN) python -m support_ops.evals report $(ARGS)
+
+# Phase 9 quality gates (docs/quality-gates.md). Thresholds live only in
+# evals/quality_gates.toml. Only eval-run-release calls Gemini.
+define offline_gate
+	rm -rf "$(1)/offline" && mkdir -p "$(1)/offline"
+	$(EVALS) gate integrity --output-dir "$(1)/gates"
+	APP_ENV=test $(EVALS) run --mode offline --all --output-dir "$(1)/offline"
+	$(EVALS) gate offline --report "$(1)/offline" --output-dir "$(1)/gates"
+endef
+
+# The gate always reads the JUnit file so a failure is explained; either failure fails.
+define mutation_gate
+	APP_ENV=test $(UV_RUN) pytest $(2) --junitxml "$(1)/pytest.xml"; status=$$?; \
+		$(EVALS) gate mutation --junit "$(1)/pytest.xml" --output-dir "$(1)/gates" && exit $$status
+endef
+
+eval-integrity:
+	$(EVALS) gate integrity
+
+eval-gate-offline:
+	$(call offline_gate,$(OFFLINE_GATE_DIR))
+
+eval-gate-mutation:
+	rm -rf "$(MUTATION_GATE_DIR)" && mkdir -p "$(MUTATION_GATE_DIR)"
+	$(call mutation_gate,$(MUTATION_GATE_DIR),tests/integration/evals/test_mutations.py)
+
+quality-gate: lint typecheck eval-validate
+	rm -rf "$(QUALITY_GATE_DIR)" && mkdir -p "$(QUALITY_GATE_DIR)"
+	$(call mutation_gate,$(QUALITY_GATE_DIR),-m "not live_llm")
+	$(call offline_gate,$(QUALITY_GATE_DIR))
+
+# PAID: preflight (no model calls), exactly the fixed release suite, then the live gate.
+# GIT_SHA is recorded only for a clean working tree; otherwise the report is git_dirty.
+eval-run-release:
+	@root="evals/reports/release/$$(date -u +%Y%m%dT%H%M%S)"; \
+	model="$$($(EVALS) gate policy --field live_release.agent_model)" || exit 1; \
+	sha=""; test -z "$$(git status --porcelain 2>/dev/null)" && sha="$$(git rev-parse HEAD 2>/dev/null)"; \
+	mkdir -p "$$root/live"; \
+	export APP_ENV=test AGENT_MODEL="$$model" TRACING_ENABLED=false GIT_SHA="$$sha"; \
+	$(EVALS) gate preflight --output-dir "$$root/gates" && \
+	$(EVALS) run --mode live --release-suite --output-dir "$$root/live" && \
+	$(EVALS) gate live --report "$$root/live" --output-dir "$$root/gates" $(ARGS)
+
+eval-gate:
+	@test -n "$(ARGS)" || (echo 'Usage: make eval-gate ARGS="<integrity|preflight|offline|live|mutation|compare|baseline|policy> ..."' && exit 1)
+	$(EVALS) gate $(ARGS)
 
 # Phase 8 observability. Never run by check/test. Tracing variables apply to the child only.
 observability-start:

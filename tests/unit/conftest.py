@@ -19,6 +19,8 @@ CONFIG_ENV_VARS = (
     "OTEL_EXPORTER_OTLP_HEADERS",
     "PHOENIX_PROJECT_NAME",
     "GIT_SHA",
+    # Gate CLIs append to the Actions job summary; tests must never write to CI's real one.
+    "GITHUB_STEP_SUMMARY",
 )
 
 

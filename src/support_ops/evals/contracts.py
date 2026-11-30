@@ -153,6 +153,9 @@ class CaseEvaluationResult(EvalModel):
     duration_ms: int
     run_id: str
     trace_id: str
+    # Run plus stage error codes (sorted, unique); lets gates separate provider/dependency
+    # outages from behavioural failures without exposing any model text.
+    error_codes: tuple[RunErrorCode, ...] = ()
 
 
 class MetricSummary(EvalModel):
@@ -165,7 +168,7 @@ class MetricSummary(EvalModel):
 
 
 class EvaluationRunResult(EvalModel):
-    report_schema_version: int = 1
+    report_schema_version: int = 2
     report_id: str
     mode: str
     dataset_id: str

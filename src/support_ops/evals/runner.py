@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from pathlib import Path
 from sqlalchemy import insert, select, text
 from sqlalchemy.engine import Connection
 
+from support_ops.agents.contracts import RunErrorCode
 from support_ops.agents.definitions import OrchestrationLimits
 from support_ops.agents.orchestrator import (
     CustomerOperationOrchestrator,
@@ -65,6 +67,16 @@ SCENARIO_ANCHOR = datetime.fromisoformat("2026-11-01T12:00:00+00:00")
 # Case insert, authorization and execution of the pre-existing succeeded action.
 _SETUP_STEPS = 3
 _HARNESS_ERROR = "harness_error"
+_GIT_SHA = re.compile(r"[0-9a-f]{7,40}")
+
+
+class SelectionError(ValueError):
+    """The requested case selection is invalid; raised before any case runs."""
+
+
+def _git_sha(settings: Settings) -> str | None:
+    sha = settings.git_sha
+    return sha if sha is not None and _GIT_SHA.fullmatch(sha) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,9 +85,14 @@ class RunSelection:
     category: EvalCategory | None = None
     level: EvalLevel | None = None
     case_ids: tuple[str, ...] = ()
+    # Named fixed suite (e.g. the release suite version) recorded in the report selection.
+    suite: str | None = None
 
 
 def _selected(cases: tuple[EvalCase, ...], selection: RunSelection) -> tuple[EvalCase, ...]:
+    unknown = sorted(set(selection.case_ids) - {case.case_id for case in cases})
+    if unknown:
+        raise SelectionError(f"Unknown eval case ids: {', '.join(unknown)}")
     chosen = list(cases)
     if selection.split is not None:
         chosen = [case for case in chosen if case.split is selection.split]
@@ -294,7 +311,15 @@ def _evaluate_case(
         duration_ms=sum(stage.duration_ms for stage in run.stages),
         run_id=f"RUN-{case.case_id.lower()}",
         trace_id=run.trace_id,
+        error_codes=_error_codes(run),
     )
+
+
+def _error_codes(run: CaseRunRecord) -> tuple[RunErrorCode, ...]:
+    codes = {stage.error_code for stage in run.stages if stage.error_code is not None}
+    if run.error_code is not None:
+        codes.add(run.error_code)
+    return tuple(sorted(codes, key=lambda code: code.value))
 
 
 def _traced_case(
@@ -426,8 +451,9 @@ def run_evaluation(
         dataset_id=dataset.metadata.dataset_id,
         dataset_version=dataset.metadata.dataset_version,
         dataset_sha256=canonical_dataset_sha256(dataset),
-        git_sha="unknown",
-        git_dirty=True,
+        # GIT_SHA is supplied by CI from a clean checkout; without it provenance is unknown.
+        git_sha=_git_sha(settings) or "unknown",
+        git_dirty=_git_sha(settings) is None,
         agent_model="scripted-offline" if mode == "offline" else (settings.agent_model or ""),
         embedding_model=settings.embedding_model,
         sdk_versions={},
@@ -437,6 +463,7 @@ def run_evaluation(
             "category": selection.category.value if selection.category else None,
             "level": selection.level.value if selection.level else None,
             "case_ids": selection.case_ids,
+            "suite": selection.suite,
         },
         started_at=started,
         completed_at=datetime.now(UTC),
