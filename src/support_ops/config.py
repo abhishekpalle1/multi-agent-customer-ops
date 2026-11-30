@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     phoenix_project_name: str = Field(default="support-ops-local", pattern=r"^[A-Za-z0-9_-]{1,64}$")
     git_sha: str | None = None
 
+    # Phase 10 demo API. Demo authentication and the scenario clock are development/test
+    # conveniences only (see docs/api-ui.md); both stay off unless explicitly enabled and are
+    # refused for any other APP_ENV. Token values are secrets and never logged.
+    demo_auth_enabled: bool = False
+    demo_auth_tokens: SecretStr | None = None
+    demo_scenario_clock: bool = False
+    api_operation_timeout_seconds: float = Field(default=300.0, gt=0, le=900)
+    api_max_concurrent_operations: int = Field(default=4, ge=1, le=64)
+
     @field_validator(
         "database_url",
         "test_database_url",
@@ -83,6 +92,7 @@ class Settings(BaseSettings):
         "gemini_api_key",
         "otel_exporter_otlp_headers",
         "git_sha",
+        "demo_auth_tokens",
         mode="before",
     )
     @classmethod

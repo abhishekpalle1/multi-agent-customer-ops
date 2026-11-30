@@ -4,7 +4,7 @@ Policy-grounded multi-agent orchestration for transaction-safe customer operatio
 The design is specified in [docs/architecture.md](docs/architecture.md); build status is
 tracked in [docs/progress.md](docs/progress.md).
 
-**Current phase: 9 (CI quality gates and release evaluation).**
+**Current phase: 10 (customer operations API and demo UI).**
 Phase 0 provides configuration, PostgreSQL + pgvector connectivity, Alembic, `GET /health`,
 the Gemini provider smoke test, and CI. Phase 1 adds the deterministic domain layer
 (`src/support_ops/domain/`: enums, Pydantic contracts, refund calculator, executable policy
@@ -27,6 +27,28 @@ Use the in-process orchestrator entry point in
 It runs exactly five agents (Triage, Order, Policy, Resolution, Action) through the
 Agents SDK runtime adapter while keeping all business authority in deterministic services
 and the Phase 5 `ToolRegistry`.
+
+## Customer operations API and demo UI (Phase 10)
+
+`POST /chat` runs one customer operation through the Phase 6 orchestrator and returns a safe
+projection of the verified result; `GET /cases/{case_id}` shows the caller's own case. A
+same-origin static page at `/` (no CDN, no build step) is a client of those two endpoints.
+Business outcomes such as `denied`, `requires_approval`, `escalated` and
+`reconciliation_required` are HTTP 200 with an explicit `outcome`; contained model or
+dependency failures are 5xx with a closed `error_code`. Liveness and readiness are
+`/health/live` and `/health/ready`. See [docs/api-ui.md](docs/api-ui.md).
+
+Identity uses **development-only demo bearer tokens** mapped server-side to synthetic
+customers (`DEMO_AUTH_ENABLED`, `DEMO_AUTH_TOKENS`); it is disabled by default (401) and is
+**not production authentication**. A live demo calls Gemini for every request; all tests use
+scripted runtimes.
+
+| Task | Windows | Linux / Codespaces |
+|---|---|---|
+| Start API + UI (http://127.0.0.1:8000/) | `.\tasks.ps1 run` | `make run` |
+| Smoke-check a running server (no credentials, no model calls) | `.\tasks.ps1 api-smoke` | `make api-smoke` |
+| API/UI unit tests | `uv run --locked pytest tests/unit/api` | same |
+| API integration tests (`TEST_DATABASE_URL`) | `uv run --locked pytest tests/integration/api` | same |
 
 ## Observability (Phase 8)
 
@@ -87,7 +109,7 @@ recorded but not yet release-blocking until the first untouched 200-case baselin
 Copy-Item .env.example .env   # then fill in .env locally; never commit it
 .\tasks.ps1 install           # Linux/Codespaces: make install
 .\tasks.ps1 migrate           # alembic upgrade head against DATABASE_URL
-.\tasks.ps1 run               # http://127.0.0.1:8000/health
+.\tasks.ps1 run               # http://127.0.0.1:8000/ (demo UI), /health, /docs
 ```
 
 If script execution is blocked, run `powershell -ExecutionPolicy Bypass -File .\tasks.ps1 <task>`.
@@ -190,8 +212,8 @@ Deterministic services; no LLM is involved in any decision.
   allowed. Ownership, case, actor, and cross-order item failures are refused without storing
   an action and without disclosing order facts.
 - `ApprovalService` and the supervisor-only `/approvals` endpoints approve or reject the same
-  stored action. The API's default authentication **fails closed (401)** until real
-  authentication exists; tests override `get_auth_context`.
+  stored action. Without a supervisor identity they **fail closed** (401 anonymous, 403 for
+  Phase 10 demo customers); tests override `get_auth_context`.
 - `ActionExecutionService.execute(auth, action_id)` revalidates the exact stored calculation,
   calls a provider with the action's idempotency key outside any database transaction, and
   records `succeeded`, `failed`, or `unknown`. `ReconciliationService` resolves `unknown`

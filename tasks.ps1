@@ -9,7 +9,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'lock', 'install', 'migrate', 'run', 'lint', 'format', 'typecheck',
+    [ValidateSet('help', 'lock', 'install', 'migrate', 'run', 'api-smoke', 'lint', 'format', 'typecheck',
         'test', 'test-unit', 'test-live', 'check', 'synthetic-validate', 'synthetic-manifest',
         'phase3-expectations', 'seed-dev', 'reset-seed-dev', 'seed-test', 'reset-seed-test',
         'policy-parse', 'policy-ingest-test', 'policy-ingest-dev', 'policy-retrieve',
@@ -181,7 +181,9 @@ Usage: .\tasks.ps1 <task>
   lock        Resolve dependencies and write uv.lock (public PyPI)
   install     Install the locked environment (uv sync --locked)
   migrate     alembic upgrade head against DATABASE_URL
-  run         Start the API at http://127.0.0.1:8000 (reload enabled)
+  run         Start the API and demo UI at http://127.0.0.1:8000 (reload enabled; docs/api-ui.md)
+  api-smoke   Check a running server: liveness, readiness (reported), UI + CSP, anonymous /chat
+              refused (no credentials, no model calls). Optional: .\tasks.ps1 api-smoke <base-url>
   lint        ruff check + ruff format --check
   format      ruff format + ruff check --fix
   typecheck   mypy (strict) on src/
@@ -249,6 +251,10 @@ try {
         'install' { Invoke-Uv sync --locked }
         'migrate' { Invoke-Uv run --locked alembic upgrade head }
         'run' { Invoke-Uv run --locked uvicorn support_ops.api.main:app --reload --host 127.0.0.1 --port 8000 }
+        'api-smoke' {
+            $baseUrl = if ($ExtraArgs.Count -gt 0) { $ExtraArgs[0] } else { 'http://127.0.0.1:8000' }
+            Invoke-Uv run --locked python -m support_ops.api.smoke --base-url $baseUrl
+        }
         'lint' {
             Invoke-Uv run --locked ruff check .
             Invoke-Uv run --locked ruff format --check .

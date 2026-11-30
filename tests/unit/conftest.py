@@ -19,6 +19,11 @@ CONFIG_ENV_VARS = (
     "OTEL_EXPORTER_OTLP_HEADERS",
     "PHOENIX_PROJECT_NAME",
     "GIT_SHA",
+    "DEMO_AUTH_ENABLED",
+    "DEMO_AUTH_TOKENS",
+    "DEMO_SCENARIO_CLOCK",
+    "API_OPERATION_TIMEOUT_SECONDS",
+    "API_MAX_CONCURRENT_OPERATIONS",
     # Gate CLIs append to the Actions job summary; tests must never write to CI's real one.
     "GITHUB_STEP_SUMMARY",
 )

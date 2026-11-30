@@ -184,6 +184,20 @@ class CaseFacts(DomainModel):
     status: CaseStatus
 
 
+class CaseActionFacts(DomainModel):
+    """Read-only lifecycle view of one action on a case (no IDs, keys or provider data)."""
+
+    action_type: ActionType
+    status: ActionStatus
+    authorization_decision: AuthorizationDecision | None
+    approval_status: ApprovalStatus | None
+    amount: Decimal | None
+    shipping_amount: Decimal | None
+    currency: Currency | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
 class TrustedActionFacts(DomainModel):
     """Snapshot assembled solely from PostgreSQL (or, for offline expectations, from the
     synthetic dataset) after the order was found in the authenticated customer's scope."""

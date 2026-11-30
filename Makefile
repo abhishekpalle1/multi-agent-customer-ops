@@ -9,7 +9,7 @@ PHOENIX_PYTHON := 3.12
 PHOENIX_URL := http://127.0.0.1:6006
 PHOENIX_WORKING_DIR ?= $(HOME)/.local/share/support-ops/phoenix
 
-.PHONY: help lock install migrate run lint format typecheck test test-unit test-live check \
+.PHONY: help lock install migrate run api-smoke lint format typecheck test test-unit test-live check \
 	synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test \
 	reset-seed-test policy-parse policy-ingest-test policy-ingest-dev policy-retrieve policy-eval \
 	policy-eval-live policy-probe-live policy-benchmark-live eval-validate eval-run-offline \
@@ -24,7 +24,8 @@ MUTATION_GATE_DIR := evals/reports/mutation-gate
 QUALITY_GATE_DIR := evals/reports/quality-gate
 
 help:
-	@echo "Targets: lock install migrate run lint format typecheck test test-unit test-live check"
+	@echo "Targets: lock install migrate run api-smoke lint format typecheck test test-unit test-live check"
+	@echo "  run: API + demo UI at http://127.0.0.1:8000 (docs/api-ui.md); api-smoke: check a running server (no model calls)"
 	@echo "Synthetic data: synthetic-validate synthetic-manifest phase3-expectations seed-dev reset-seed-dev seed-test reset-seed-test"
 	@echo "  reset-seed-* are destructive and need ALLOW_DEV_DATABASE_RESET / ALLOW_TEST_DATABASE_RESET=true"
 	@echo "Policy retrieval: policy-parse policy-ingest-test policy-ingest-dev policy-retrieve Q=\"...\" policy-eval"
@@ -45,6 +46,11 @@ migrate:
 
 run:
 	$(UV_RUN) uvicorn support_ops.api.main:app --reload --host 127.0.0.1 --port 8000
+
+# Checks an already-running server (default http://127.0.0.1:8000; override BASE_URL=...).
+# Sends no credentials or customer messages, so it never reaches Gemini or writes data.
+api-smoke:
+	$(UV_RUN) python -m support_ops.api.smoke --base-url $(or $(BASE_URL),http://127.0.0.1:8000)
 
 lint:
 	$(UV_RUN) ruff check .

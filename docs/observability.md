@@ -199,6 +199,16 @@ An evaluation report's `report_id` is created when `run_evaluation` starts (same
 carry it while cases execute. Each `eval.case` span carries `eval.report_id`, `eval.case_id` and
 the synthetic `support.trace_id`, and is the parent of that case's `customer_operation`.
 
+## API request → trace correlation (Phase 10)
+
+The API adds no span of its own; `customer_operation` is the root of every `POST /chat` run.
+The API generates the trace ID server-side in the exportable `trace-<32 hex>` form and returns
+it as `trace_id` in the response (also on a 504 deadline error), so
+`support.trace_id == '<trace_id>'` finds the run. Request bodies, headers, demo tokens,
+customer messages and business IDs are never exported. The deployable app configures and shuts
+down the private tracer in its lifespan only when `TRACING_ENABLED=true`. See
+[api-ui.md](api-ui.md).
+
 ## Phoenix queries
 
 Open `http://127.0.0.1:6006`, select the `support-ops-local` project, open the **Spans** tab and

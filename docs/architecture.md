@@ -67,7 +67,7 @@ Agents remain independent reasoning components while deterministic Python owns w
 | Vector search | pgvector |
 | Lexical retrieval | PostgreSQL full-text search |
 | ORM / migrations | SQLAlchemy 2.0 + Alembic |
-| UI | Streamlit first; Next.js optional |
+| UI | Same-origin static page (HTML/CSS/vanilla JS) served by FastAPI; Phase 10 decision replacing "Streamlit first" (Section 22.1) |
 | Tests | pytest, pytest-asyncio, pytest-xdist, hypothesis |
 | Static checks | ruff, mypy |
 | Tracing | Repository-owned OpenTelemetry spans (OpenInference span kinds) over OTLP/HTTP; Agents SDK tracing disabled |
@@ -529,7 +529,7 @@ For REQUIRES_APPROVAL:
 
 Security or ownership failures return DENY and cannot be overridden through approval.
 
-The approval workflow is exposed through API endpoints (Section 6.5) in Phase 3, so it is fully testable before any UI exists. The Streamlit approval UI in Phase 10 is only a client of those endpoints.
+The approval workflow is exposed through API endpoints (Section 6.5) in Phase 3, so it is fully testable before any UI exists. Any approval UI is only a client of those endpoints; Phase 10 deferred it because no supervisor identity exists yet.
 
 ### 6.3 Action Agent fulfillment
 
@@ -585,10 +585,17 @@ Action Agent communicates outcome (case lifecycle updated by deterministic servi
 | `GET /approvals/{approval_id}` | Supervisor | Proposal, authoritative facts, amount, triggered rule IDs | Phase 3 |
 | `POST /approvals/{approval_id}/approve` | Supervisor | Approve the stored `action_id` | Phase 3 |
 | `POST /approvals/{approval_id}/reject` | Supervisor | Reject with reason; no side effect | Phase 3 |
-| `POST /chat` | Customer | Run Triage → orchestrator → agents for one message | Deferred to Phase 10 |
-| `GET /cases/{case_id}` | Customer / support | Case status and verified action outcomes | Deferred to Phase 10 |
+| `POST /chat` | Customer | Run Triage → orchestrator → agents for one message; returns a safe projection of `CustomerOperationResult` | Phase 10 |
+| `GET /cases/{case_id}` | Customer | Own case status and verified action lifecycle (missing and not-owned are both 404) | Phase 10 |
+| `GET /health/live`, `GET /health/ready` | Ops | Liveness (no dependencies); readiness (database, pgvector, composed runtime; never calls Gemini) | Phase 10 |
+| `GET /` | Customer | Same-origin demo page; a client of `/chat` and `/cases` only | Phase 10 |
 
-`POST /chat` and `GET /cases/{case_id}` are deferred to Phase 10 pending real customer authentication: the API customer-auth dependency currently fails closed. Phase 6 exposes the multi-agent orchestrator as an in-process library entry point that receives a trusted `AuthContext`.
+Phase 10 implements `POST /chat` and `GET /cases/{case_id}` with a **development-only demo
+identity**: bearer tokens from `DEMO_AUTH_TOKENS` mapped server-side to synthetic customers,
+refused outside `APP_ENV=development|test` and disabled by default (401). It is not
+production authentication; real customer authentication and supervisor identities remain a
+production gap. The full contract, outcome-to-HTTP mapping, limits and privacy controls are
+in [api-ui.md](api-ui.md).
 
 Rules:
 
@@ -856,13 +863,19 @@ multi-agent-customer-ops/
 ├── src/support_ops/
 │   ├── config.py
 │   ├── api/
-│   │   ├── main.py
-│   │   ├── auth.py            # builds AuthContext from session
+│   │   ├── main.py            # app factory; explicit runtime factory (Phase 10)
+│   │   ├── composition.py     # per-process runtime: orchestrator, case reads, limits
+│   │   ├── auth.py            # builds AuthContext server-side (demo tokens, Phase 10)
+│   │   ├── demo_auth.py       # development-only token → synthetic customer mapping
+│   │   ├── contracts.py       # ChatRequest / safe result projection / HTTP mapping
+│   │   ├── errors.py          # closed error envelope + protective middleware
+│   │   ├── static/            # demo page (HTML/CSS/JS), no CDN
 │   │   └── routes/
 │   │       ├── health.py
 │   │       ├── approvals.py
 │   │       ├── chat.py
-│   │       └── cases.py
+│   │       ├── cases.py
+│   │       └── ui.py
 │   ├── domain/
 │   │   ├── models.py
 │   │   ├── enums.py
@@ -1454,7 +1467,7 @@ Implement phases on separate feature branches. Do not ask a coding agent to buil
 | 7 | `feature/p7-offline-evals` | **Offline Evaluation Harness:** versioned 200-case behavioral evaluation dataset (`customer-operations-v1`), deterministic routing/tool/argument/grounding/outcome/safety evaluators, deterministic reports/baselines, and fixed 100-case Gemini release suite selection (60 core / 40 challenge); first Gemini baseline is established only after this dataset is frozen | Deterministic reference run produces 200/200, reference safety violations remain 0, integrated mutations are at least 20/20; release baseline uses one full 200-case Gemini pass |
 | 8 | `feature/p8-observability` | **Observability and Tracing:** repository-owned OpenTelemetry spans (OpenInference span kinds) over OTLP/HTTP to local Phoenix, trace hierarchy, synthetic trace-ID and report → case → trace correlation, latency/token/tool/authorization/execution/error metadata, sensitive-data filtering; Agents SDK tracing stays disabled | One offline eval case shows the complete span tree in Phoenix with the Section 17 metadata; privacy-sentinel tests pass |
 | 9 | `feature/p9-ci-gates` | **CI Quality Gates:** promote deterministic Phase 7 metrics into required PR gates via `gates.yaml` + baseline; required CI stays deterministic and secret-free; live provider regression stays separate; judge gates report only | A deliberately weakened prompt is blocked by CI |
-| 10 | `feature/p10-demo-ui` | **Demo / UI and Portfolio Polish:** real customer authentication, `POST /chat`, `GET /cases/{id}`, one focused UI (customer chat + approval client of the Phase 3 API), README and diagrams | All UI actions go through the API; no direct DB/provider calls |
+| 10 | `feature/p10-ui` | **Demo / UI and Portfolio Polish:** `POST /chat`, `GET /cases/{id}`, liveness/readiness, one focused same-origin customer UI, development-only demo identity, README and API/UI documentation (approved Phase 10 decisions below) | All UI actions go through the API; no direct DB/provider calls |
 | 11 | `feature/p11-online-evals` | **Online / Live Evaluation:** scheduled/manual real-Gemini regression, replay, drift and trend monitoring with provider failures kept distinguishable; judge calibration, after which judge gates become blocking; online-to-regression loop | Judge agreement measured and recorded; a replayed failure becomes a regression case |
 
 Progression: **Build → Measure → Understand/Debug → Enforce → Demonstrate → Monitor** (Phases 6 → 7 → 8 → 9 → 10 → 11). Phases 0-9 form the core portfolio project. Phases 10-11 are demonstration and monitoring.
@@ -1462,6 +1475,8 @@ Progression: **Build → Measure → Understand/Debug → Enforce → Demonstrat
 Approved Phase 6 scope decisions:
 
 - `POST /chat` and `GET /cases/{id}` are deferred to Phase 10 pending real customer authentication.
+  (Implemented in Phase 10 with a development-only demo identity; real authentication remains
+  a production gap.)
 - The formal eval harness and 200-case behavioral evaluation dataset are implemented in Phase 7
   (`src/support_ops/evals/` and `data/evals/customer_operations_v1.json`).
 - Tracing (OpenTelemetry/Phoenix) is deferred to Phase 8.
@@ -1493,6 +1508,33 @@ Approved Phase 6 scope decisions:
     roadmap criterion "a deliberately weakened prompt is blocked by CI" is therefore met for
     deterministic effects (offline reference, safety, mutants) and becomes behavioral once
     calibrated.
+- Phase 10 implementation decisions (branch `feature/p10-ui`; details in
+  [api-ui.md](api-ui.md)):
+  - **UI technology.** A same-origin static page (HTML/CSS/vanilla JS shipped in the
+    package, strict CSP, no CDN, no build step) replaces "Streamlit first": no new runtime
+    dependency or second process, full control of accessibility and safe rendering, and
+    tests through FastAPI's test client.
+  - **Identity.** "Real customer authentication" needs an external IdP or a credential
+    store (schema change), both out of Phase 10 scope. Phase 10 ships a development-only
+    demo bearer-token adapter mapped server-side to synthetic customers, refused outside
+    development/test and disabled by default. Real authentication is a recorded production
+    gap, not a claim.
+  - **Scope.** `POST /chat`, `GET /cases/{id}` (new read-only, ownership-scoped
+    `CaseQueryService`), `/health/live`, `/health/ready`, and the customer page. The
+    approval UI client is deferred (no supervisor identity); `/approvals` stays closed.
+  - **Contract.** The documented `POST /chat` path is kept. The response is a projection of
+    `CustomerOperationResult`; business outcomes are HTTP 200, contained failures are 5xx
+    with a closed `error_code`.
+  - **No streaming.** The orchestrator returns one authoritative result and exposes no
+    verified progress events; streaming agent text would bypass final verification.
+  - **Observability.** No API span; `customer_operation` remains the root and the
+    response `trace_id` is its exportable `support.trace_id`.
+  - **Demo clock.** Optional `DEMO_SCENARIO_CLOCK` injects a clock anchored at the
+    synthetic scenario time (development/test only); no rule changes.
+  - Unchanged: agents, prompts, tools, budgets, RAG, business rules, authorization and
+    execution, evaluation labels/dataset, quality-gate thresholds, schema, migrations, seed
+    data. Approved deviation from the original row: branch `feature/p10-ui` (planned
+    `feature/p10-demo-ui`).
 
 Phase 6 module organization (corrective rewrite on `refactor/p6-orchestration`), all in
 `src/support_ops/agents/`:
