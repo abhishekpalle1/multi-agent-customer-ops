@@ -16,7 +16,12 @@ from support_ops.db.schema import (
     Approval,
     Case,
 )
-from support_ops.domain.actions import AuthorizedLine, ExistingActionFacts, StoredActionPlan
+from support_ops.domain.actions import (
+    AuthorizedLine,
+    CaseActionFacts,
+    ExistingActionFacts,
+    StoredActionPlan,
+)
 from support_ops.domain.enums import (
     ActionStatus,
     ActionType,
@@ -230,4 +235,37 @@ def policy_references(session: Session, action_id: str) -> tuple[str, ...]:
             .where(ActionPolicyReference.action_id == action_id)
             .order_by(ActionPolicyReference.policy_reference)
         ).scalars()
+    )
+
+
+def list_case_actions(session: Session, case_id: str) -> tuple[CaseActionFacts, ...]:
+    rows = session.execute(
+        select(
+            Action.action_type,
+            Action.status,
+            Action.authorization_decision,
+            Approval.status.label("approval_status"),
+            Action.amount,
+            Action.shipping_amount,
+            Action.currency,
+            Action.created_at,
+            Action.updated_at,
+        )
+        .outerjoin(Approval, Approval.action_id == Action.action_id)
+        .where(Action.case_id == case_id)
+        .order_by(Action.created_at, Action.action_id)
+    ).all()
+    return tuple(
+        CaseActionFacts(
+            action_type=row.action_type,
+            status=row.status,
+            authorization_decision=row.authorization_decision,
+            approval_status=row.approval_status,
+            amount=row.amount,
+            shipping_amount=row.shipping_amount,
+            currency=row.currency,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+        for row in rows
     )

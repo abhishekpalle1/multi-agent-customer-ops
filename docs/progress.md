@@ -697,3 +697,63 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   untouched 200-case Gemini baseline (docs/quality-gates.md §7).
 - No changes to agents, prompts, tools, budgets, RAG, business rules, authorization or execution,
   labels, the dataset, trace semantics, schema, migrations or seed data.
+
+## Phase 10: Customer operations API and demo UI — COMPLETE (`feature/p10-ui`)
+
+- Reconciled roadmap (architecture §22.1 row 10) with user-approved decisions:
+  - UI: same-origin static page (HTML/CSS/vanilla JS, strict CSP, no CDN, no build step)
+    instead of "Streamlit first" (no new dependency or second process; full a11y/escaping control).
+  - Identity: development-only demo bearer tokens (`DEMO_AUTH_ENABLED`, `DEMO_AUTH_TOKENS`)
+    mapped server-side to synthetic customers; constant-time compare; refused outside
+    `APP_ENV=development|test`; disabled by default (401). Not production authentication;
+    real customer authentication and supervisor identities are a recorded production gap.
+  - Scope: `POST /chat`, `GET /cases/{case_id}`, `/health/live`, `/health/ready`, UI at `/`.
+    Approval UI client deferred (no supervisor identity; `/approvals` stays closed: 401/403).
+  - No streaming (one authoritative result, no verified progress events). No API span.
+- Built:
+  - `api/contracts.py`: `ChatRequest` (message only, 1-2,000 chars, extra fields rejected)
+    and a safe projection of `CustomerOperationResult` (no agent outputs, stages, tool
+    records, model name, approval IDs, reason codes, triggered rules, provider refs, keys).
+    Business outcomes → 200; `internal_error` → 5xx with closed `error_code`
+    (`model_unavailable` 503, `model_timeout` 504, `dependency_unavailable` 503,
+    `agent_failure` 502, `internal_error` 500).
+  - `api/errors.py`: closed error envelope (input never echoed, including FastAPI 422), 16 KiB
+    body limit (declared and streamed), `SafeErrorMiddleware` (class name only, no re-raise),
+    baseline security headers. CORS stays disabled.
+  - `api/composition.py`: explicit per-process runtime (orchestrator via
+    `build_customer_operation_orchestrator`, read-only RAG snapshots + Gemini query
+    embeddings from `model_provider.py`, Phase 3 provider simulation, `CaseQueryService`),
+    `OperationGate` (`API_MAX_CONCURRENT_OPERATIONS`, immediate 503 `server_busy`), overall
+    deadline `API_OPERATION_TIMEOUT_SECONDS` (504 with `trace_id`). No network calls,
+    migrations or seeding; incomplete config → app starts, readiness `not_ready`, operations 503.
+    Tracing lifecycle owned by the production lifespan only. `create_app()` composes nothing.
+  - `services/case_query_service.py` + `actions_repo.list_case_actions` (read-only,
+    owner-scoped; missing and foreign cases are the same 404). `CaseActionFacts` domain view.
+  - `services/clock.AnchoredClock` + optional `DEMO_SCENARIO_CLOCK` (dev/test only).
+  - `api/smoke.py` + `api-smoke` task (tasks.ps1 / Makefile): liveness, readiness (reported),
+    UI + CSP, anonymous `/chat` refused; no credentials, no model calls.
+  - Docs: `docs/api-ui.md` (new), README, architecture §3/§6.2/§6.5/§22.1, observability.md
+    (API → trace correlation), `.env.example` (placeholders only).
+- Tests (161 new): `tests/unit/api/` (identity, validation, projection/privacy sentinels,
+  HTTP mapping, envelope, body limits incl. chunked, busy gate, deadline, composition,
+  readiness incl. missing `DATABASE_URL`, UI page/CSP/a11y/safe-rendering rules, trace-root
+  correlation, concurrency isolation through one shared orchestrator, smoke) and
+  `tests/integration/api/` (HTTP → real orchestrator → real services on `TEST_DATABASE_URL`:
+  clarification, order, policy, executed refund, approval, denial, execution failure,
+  UNKNOWN/reconciliation, escalation, cross-customer, model failures, invalid/anonymous).
+  API unit tests cannot resolve `.env` `DATABASE_URL` (autouse guard).
+- Manual checks: browser walkthrough of the UI against a canned runtime (errors, loading,
+  outcomes, HTML-injection rendered as text, 390 px wrapping, case lookup, focus);
+  `api-smoke` PASS against the real deployable app with `DATABASE_URL` pointed at the test DB;
+  wheel contains `api/static/*`. Independent code review: one finding (readiness 500 on
+  missing `DATABASE_URL`) fixed and tested.
+- Verification: `.\tasks.ps1 quality-gate` passed: ruff, format (304 files), mypy strict
+  (160 files), dataset validation, pytest 1578 passed / 27 skipped (existing destructive-DB
+  guards) / 15 deselected (live), mutation 20/20, integrity, offline 200/200 (120/120, 80/80),
+  S01-S11 = 0, harness 0, infrastructure 0.
+- Gemini calls 0; live tests 0; DEV writes 0; migrations/schema changes 0; dependency/lockfile
+  changes 0. No changes to agents, prompts, tools, budgets, RAG, business rules, authorization
+  or execution, labels, dataset, gate thresholds, span semantics or seed data. CI unchanged
+  (new tests run in the existing unit/integration jobs).
+- Deferred: EVAL-AUT-10 investigation and the untouched 200-case Gemini baseline; real
+  authentication; approval UI; distributed rate limiting; streaming; Phase 11.

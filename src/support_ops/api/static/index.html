@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Customer Operations Demo</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container">
+      <h1>Customer Operations</h1>
+      <p class="subtitle">Five specialist agents propose; deterministic services verify, authorize and execute.</p>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <p class="notice" role="note">
+      <strong>Synthetic demo.</strong>
+      Sign-in uses development-only demo tokens and synthetic customers. This is not production authentication.
+    </p>
+
+    <div class="layout">
+      <div class="column">
+        <section class="card" aria-labelledby="signin-heading">
+          <h2 id="signin-heading">Sign in</h2>
+          <form id="signin-form" class="stack" novalidate>
+            <div class="field">
+              <label for="token">Demo access token</label>
+              <input id="token" name="token" type="password" autocomplete="off" spellcheck="false"
+                     aria-describedby="token-help" required>
+              <p id="token-help" class="hint">Kept in this tab's memory only and sent as a bearer token. Your identity is decided by the server.</p>
+            </div>
+            <div class="actions">
+              <button type="submit" class="button primary" id="signin-button">Use token</button>
+              <button type="button" class="button" id="signout-button" hidden>Sign out</button>
+            </div>
+            <p id="signin-status" class="status-line" role="status">Not signed in.</p>
+          </form>
+        </section>
+
+        <section class="card" aria-labelledby="request-heading">
+          <h2 id="request-heading">Your request</h2>
+          <form id="request-form" class="stack" novalidate>
+            <div class="field">
+              <label for="message">Describe what you need</label>
+              <textarea id="message" name="message" rows="5" maxlength="2000" required
+                        aria-describedby="message-help message-count"></textarea>
+              <div class="field-meta">
+                <p id="message-help" class="hint">Mention an order number if you have one. Press Ctrl+Enter to send.</p>
+                <p id="message-count" class="hint count" aria-live="off">0 / 2000</p>
+              </div>
+            </div>
+            <fieldset class="samples">
+              <legend>Try a sample request</legend>
+              <div class="sample-list">
+                <button type="button" class="chip" data-sample="Where is my order ORD-DAMAGED-008?">Order status</button>
+                <button type="button" class="chip" data-sample="What is your policy for items that arrive damaged?">Damage policy</button>
+                <button type="button" class="chip" data-sample="My order ORD-DAMAGED-008 arrived damaged. I would like a refund.">Damaged item refund</button>
+                <button type="button" class="chip" data-sample="I would like to speak to a human, please.">Talk to a person</button>
+              </div>
+            </fieldset>
+            <div class="actions">
+              <button type="submit" class="button primary" id="send-button">Send request</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="card" aria-labelledby="case-heading">
+          <h2 id="case-heading">Check a case</h2>
+          <form id="case-form" class="stack" novalidate>
+            <div class="field">
+              <label for="case-id">Case reference</label>
+              <input id="case-id" name="case-id" type="text" autocomplete="off" spellcheck="false"
+                     placeholder="CASE-…" aria-describedby="case-help" maxlength="64" required>
+              <p id="case-help" class="hint">Shown with escalations and actions. Only your own cases are visible.</p>
+            </div>
+            <div class="actions">
+              <button type="submit" class="button" id="case-button">Check status</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <div class="column">
+        <section class="card result-card" aria-labelledby="result-heading">
+          <h2 id="result-heading" tabindex="-1">Result</h2>
+          <div id="result" aria-live="polite" aria-busy="false">
+            <p class="empty">Nothing has been sent yet. Results from your request or case lookup appear here.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>Portfolio demonstration with synthetic data. Responses show verified outcomes only; internal agent reasoning is never displayed.</p>
+    </div>
+  </footer>
+</body>
+</html>
