@@ -1268,6 +1268,30 @@ These are starting targets, not universal standards.
 
 In `gates.yaml`, each gate declares `blocking: true|false`. Judge gates start as `blocking: false`.
 
+### 15.2 Phase 9 implementation
+
+The gate policy is implemented as
+[`evals/quality_gates.toml`](../evals/quality_gates.toml) instead of `gates.yaml`. It is TOML, read
+with the standard-library `tomllib`, so no YAML dependency is added. It is validated by
+`support_ops.evals.gates.policy.QualityGatePolicy` and is the single source of truth for:
+
+- dataset and release-suite identity;
+- zero-tolerance limits;
+- required mutants;
+- live minimums and baseline status.
+
+Workflows and task runners read it through `python -m support_ops.evals gate ...` and never copy
+its values.
+
+The Section 15 metric targets remain evaluator-level targets. The deterministic gates enforce
+them exactly through the offline reference: every case's routing, tool, argument, trajectory,
+grounding, outcome and safety checks must pass, giving 200/200.
+
+Live (Gemini) behavioral thresholds are **PROVISIONAL / NOT CALIBRATED**
+(`live_behavioral_policy = "provisional"`, minimums 0.0). They become blocking only after the first
+untouched 200-case baseline sets `calibrated`. Safety, suite integrity, harness and
+infrastructure checks block in every status. See [quality-gates.md](quality-gates.md).
+
 ---
 
 ## 16. Git and GitHub Actions CI
@@ -1290,6 +1314,25 @@ full development → held-out → safety → regressions → RAG → baseline co
 
 Prompt/code PRs and eval-expectation PRs should normally be separate. `live_llm` tests run only on manual dispatch or scheduled workflows, not on every PR.
 
+Phase 9 implements this with two workflows:
+
+- **`ci.yml`**, deterministic, on PRs and pushes to `develop`/`main`. Its jobs are the
+  recommended required checks:
+  - `Static and types`
+  - `Unit tests`
+  - `Integration tests`
+  - `Offline reference and safety`
+  - `Mutation sensitivity`
+- **`release-eval.yml`**, the paid release evaluation:
+  - manual `workflow_dispatch` only, with a typed confirmation;
+  - a no-secret preflight job, then the protected `gemini-release-eval` Environment;
+  - exactly the fixed 100-case suite, one run at a time, with a 120-minute timeout;
+  - no retries and no schedule.
+
+`workflow_dispatch` cannot be a required PR check. For develop → main, the release PR links a
+passing release-eval run for its head SHA (see [quality-gates.md](quality-gates.md)). A judge
+gate is not included; held-out and judge gates remain Phase 11.
+
 ### 16.1 CI database
 
 GitHub Actions must **not** use the Supabase development or test databases, and no Supabase connection string is stored as a CI secret for the PR pipeline.
@@ -1298,7 +1341,7 @@ GitHub Actions must **not** use the Supabase development or test databases, and 
 - The workflow sets `DATABASE_URL`/`TEST_DATABASE_URL` to that service database only, so application code and tests use the same configuration path as local runs.
 - CI runs `alembic upgrade head` against the temporary database (including `CREATE EXTENSION IF NOT EXISTS vector;`) before integration and eval tests.
 - The service database is discarded when the job ends; CI passes independently of Supabase availability.
-- Only `live_llm` workflows (manual/scheduled) receive `GEMINI_API_KEY`, as a GitHub Actions secret.
+- Only `live_llm` workflows (manual/scheduled) receive `GEMINI_API_KEY`, as a GitHub Actions secret. In Phase 9 that is only the `release-eval.yml` paid job, which reads it from the protected `gemini-release-eval` Environment; it uses its own pgvector service and needs no database secret.
 
 ---
 
@@ -1436,6 +1479,20 @@ Approved Phase 6 scope decisions:
   this baseline includes both the full 200-case benchmark and the fixed 100-case release subset.
 - Phase 11 runs periodic full 200-case Gemini evaluations, selected repeated sampling,
   production-derived cases, and online drift monitoring.
+- Phase 9 implementation decisions (branch `feature/p9-quality-gates`):
+  - **Policy file.** `evals/quality_gates.toml` (TOML, no new dependency) replaces
+    `gates.yaml`. Workflows `ci.yml` and `release-eval.yml` replace the illustrative
+    `evals-full.yml`/`baseline.yml`. Gate code lives in `src/support_ops/evals/gates/` and reuses
+    the Phase 7 report and evaluators.
+  - **Report schema 2.** Adds per-case `error_codes`, so infrastructure failures
+    (`model_unavailable`, `model_timeout`, `dependency_unavailable`) are separated from
+    behavioral ones. It also records the fixed suite in `selection.suite` and takes `git_sha`
+    from `GIT_SHA` (otherwise `unknown` and `git_dirty`).
+  - **Live thresholds stay provisional.** They are recorded but not blocking until the first
+    untouched 200-case Gemini baseline is snapshotted and the policy is calibrated. The
+    roadmap criterion "a deliberately weakened prompt is blocked by CI" is therefore met for
+    deterministic effects (offline reference, safety, mutants) and becomes behavioral once
+    calibrated.
 
 Phase 6 module organization (corrective rewrite on `refactor/p6-orchestration`), all in
 `src/support_ops/agents/`:

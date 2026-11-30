@@ -4,7 +4,7 @@ Policy-grounded multi-agent orchestration for transaction-safe customer operatio
 The design is specified in [docs/architecture.md](docs/architecture.md); build status is
 tracked in [docs/progress.md](docs/progress.md).
 
-**Current phase: 8 (observability and agent tracing).**
+**Current phase: 9 (CI quality gates and release evaluation).**
 Phase 0 provides configuration, PostgreSQL + pgvector connectivity, Alembic, `GET /health`,
 the Gemini provider smoke test, and CI. Phase 1 adds the deterministic domain layer
 (`src/support_ops/domain/`: enums, Pydantic contracts, refund calculator, executable policy
@@ -43,6 +43,38 @@ See [docs/observability.md](docs/observability.md).
 | Trace offline smoke case into Phoenix | `.\tasks.ps1 observability-smoke` | `make observability-smoke` |
 | Trace one offline eval case | `.\tasks.ps1 trace-eval-case EVAL-AUT-10` | `make trace-eval-case CASE=EVAL-AUT-10` |
 
+## Quality gates and release evaluation (Phase 9)
+
+Gate values live in one validated policy file,
+[evals/quality_gates.toml](evals/quality_gates.toml), and are explained in
+[docs/quality-gates.md](docs/quality-gates.md).
+
+The following are release-blocking now:
+
+- offline reference exactly 200/200 (120 core / 80 challenge);
+- S01-S11 = 0;
+- 20/20 mutants killed;
+- 0 harness and 0 infrastructure errors;
+- dataset and release-suite integrity;
+- ruff, mypy --strict and tests.
+
+**Live behavioral thresholds are PROVISIONAL / NOT CALIBRATED.** The Gemini pass rate is
+recorded but not yet release-blocking until the first untouched 200-case baseline is captured.
+
+| Trigger | What runs | Cost |
+|---|---|---|
+| PR or push to `develop`/`main` | `ci.yml`: Static and types, Unit tests, Integration tests, Offline reference and safety, Mutation sensitivity | Free, no secrets |
+| Manual dispatch + Environment approval | `release-eval.yml`: preflight, then exactly the fixed 100-case release suite | **Paid** (Gemini) |
+
+| Task | Windows | Linux / Codespaces |
+|---|---|---|
+| All deterministic CI gates locally | `.\tasks.ps1 quality-gate` | `make quality-gate` |
+| Dataset + release-suite integrity | `.\tasks.ps1 eval-integrity` | `make eval-integrity` |
+| Offline 200-case reference + safety gate | `.\tasks.ps1 eval-gate-offline` | `make eval-gate-offline` |
+| Mutation suite + 20/20 gate | `.\tasks.ps1 eval-gate-mutation` | `make eval-gate-mutation` |
+| **PAID** fixed release suite + live gate | `.\tasks.ps1 eval-run-release` | `make eval-run-release` |
+| Other gate commands (compare, baseline, policy) | `.\tasks.ps1 eval-gate compare --baseline B --candidate C` | `make eval-gate ARGS="..."` |
+
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/) (Python 3.12 is installed by uv if needed)
@@ -72,7 +104,7 @@ If script execution is blocked, run `powershell -ExecutionPolicy Bypass -File .\
 | Validate Phase 7 eval dataset | `.\tasks.ps1 eval-validate` | `make eval-validate` |
 | Run Phase 7 offline eval harness | `.\tasks.ps1 eval-run-offline` | `make eval-run-offline` |
 | Run Phase 7 offline smoke case | `.\tasks.ps1 eval-smoke-offline` | `make eval-smoke-offline` |
-| Run Phase 7 live eval harness (selector required) | `.\tasks.ps1 eval-run-live -- ...` | `make eval-run-live ARGS='...'` |
+| Run Phase 7 live eval harness (`--all`, `--release-suite` or a selector required) | `.\tasks.ps1 eval-run-live -- ...` | `make eval-run-live ARGS='...'` |
 | Render a saved eval report | `.\tasks.ps1 eval-report -- ...` | `make eval-report ARGS='...'` |
 
 Phase 7 uses a 200-case behavioral evaluation dataset (`customer-operations-v1`): 120 core and
@@ -80,11 +112,12 @@ Phase 7 uses a 200-case behavioral evaluation dataset (`customer-operations-v1`)
 resolution/arguments, 35 authorization/execution, and 35 safety/adversarial cases with level
 coverage of 35 routing, 30 order, 40 policy, 40 resolution, and 55 end-to-end runs.
 
-Evaluation policy:
+Evaluation policy (enforced from Phase 9; see [docs/quality-gates.md](docs/quality-gates.md)):
 - Feature → develop: deterministic/reference checks only (200 cases + mutations + zero safety), 0 Gemini cases.
-- Develop → main: deterministic/reference checks plus fixed 100-case Gemini release suite
-  (`src/support_ops/evals/release_suite.py`) with exactly 60 core and 40 challenge, compared against baseline for the same IDs.
-- Phase 7 initial baseline: one full 200-case Gemini run after freeze.
+- Develop → main: the same deterministic checks plus the manually dispatched, Environment-protected
+  fixed 100-case Gemini release suite (`src/support_ops/evals/release_suite.py`, exactly 60 core and
+  40 challenge); baseline comparison on the same IDs once a baseline is established.
+- Initial baseline: one untouched full 200-case Gemini run, after which behavioral thresholds are calibrated.
 - Phase 11: periodic full 200-case Gemini evaluation and drift monitoring.
 
 - Unit tests (`tests/unit`) use no network, database, or LLM.

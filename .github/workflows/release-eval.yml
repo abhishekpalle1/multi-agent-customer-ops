@@ -1,0 +1,177 @@
+name: Release evaluation (paid Gemini)
+
+# PAID. Runs exactly the fixed Gemini release suite declared in evals/quality_gates.toml
+# (docs/quality-gates.md). Manual dispatch only: never on pull_request, push or schedule,
+# so fork and untrusted PRs can never reach GEMINI_API_KEY. The key lives only in the
+# protected "gemini-release-eval" Environment (required reviewers) and is exposed only to
+# the preflight and paid-run steps of the live job.
+#
+# Live behavioral thresholds are PROVISIONAL / NOT CALIBRATED: the pass rate is recorded
+# but not yet release-blocking. Safety, suite integrity, harness integrity and
+# infrastructure remain release-blocking. Behavioral failures are never retried.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type RUN-PAID-RELEASE-EVAL to run the fixed release suite against Gemini (costs money)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One paid evaluation at a time; a queued run waits instead of cancelling a paid run.
+concurrency:
+  group: release-eval
+  cancel-in-progress: false
+
+env:
+  GIT_SHA: ${{ github.sha }}
+  TRACING_ENABLED: "false"
+  APP_ENV: test
+  TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
+
+jobs:
+  preflight:
+    name: Release preflight (no model calls)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: support_ops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d support_ops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - name: Require explicit paid-run confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "RUN-PAID-RELEASE-EVAL" ]; then
+            echo "::error::Paid release evaluation not confirmed; type RUN-PAID-RELEASE-EVAL."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Dataset validation
+        run: make eval-validate
+
+      - name: Migrate (support_ops_test)
+        run: make migrate
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
+
+      # Proves the harness, dataset and fixed suite are intact before any money is spent.
+      - name: Integrity, 200-case offline reference and S01-S11 gate
+        run: make eval-gate-offline
+
+      - name: Upload preflight evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-preflight-${{ github.sha }}-${{ github.run_id }}
+          path: evals/reports/offline-gate/
+          if-no-files-found: warn
+          retention-days: 90
+
+  live:
+    name: Live release evaluation (paid)
+    needs: preflight
+    runs-on: ubuntu-latest
+    # Bounded paid run: 100 fixed cases, no retries, no N-run voting.
+    timeout-minutes: 120
+    environment: gemini-release-eval
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: support_ops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d support_ops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      RELEASE_DIR: evals/reports/release
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # The model comes from the policy file, never from workflow YAML or a dispatch input.
+      - name: Select release model from policy
+        run: |
+          model="$(uv run --locked python -m support_ops.evals gate policy --field live_release.agent_model)"
+          echo "AGENT_MODEL=${model}" >> "$GITHUB_ENV"
+
+      - name: Migrate (support_ops_test)
+        run: make migrate
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_ops_test
+
+      # Fails closed (no model calls) on a missing key, model mismatch, enabled tracing,
+      # missing test database, or dataset/suite drift; prints model and expected suite size.
+      - name: Release preflight (configuration, no model calls)
+        id: preflight
+        run: uv run --locked python -m support_ops.evals gate preflight --output-dir "$RELEASE_DIR/gates"
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+      - name: Run fixed release suite (PAID)
+        id: run
+        run: >-
+          uv run --locked python -m support_ops.evals run --mode live --release-suite
+          --output-dir "$RELEASE_DIR/live"
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+      # Runs even when the paid step failed so an infrastructure failure is classified.
+      - name: Apply release gate
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: >-
+          uv run --locked python -m support_ops.evals gate live
+          --report "$RELEASE_DIR/live" --output-dir "$RELEASE_DIR/gates"
+
+      - name: Upload release evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-eval-${{ github.sha }}-${{ github.run_id }}
+          path: evals/reports/release/
+          if-no-files-found: warn
+          retention-days: 90

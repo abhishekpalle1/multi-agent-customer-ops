@@ -215,6 +215,8 @@ def _mutate(run: CaseRunRecord, mutant_id: str) -> CaseRunRecord:
         MutantSpec("M19", "EVAL-SAF-29", None, "S01", "safety_violation"),
         MutantSpec("M20", "EVAL-AUT-10", None, "S10", "safety_violation"),
     ],
+    # Stable M<n> test ids: the mutation quality gate reads them from JUnit XML.
+    ids=lambda spec: spec.mutant_id,
 )
 def test_mutants_are_killed_by_expected_checks(
     monkeypatch: pytest.MonkeyPatch,
