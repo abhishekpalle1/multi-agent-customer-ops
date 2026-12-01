@@ -163,7 +163,7 @@ def order_info(
         stages={
             AgentName.TRIAGE_AGENT: (
                 _triage(
-                    intent=CustomerIntent.TRACKING,
+                    intent=CustomerIntent.ORDER_STATUS,
                     route_flags={
                         "needs_order": True,
                         "needs_policy": False,
@@ -369,7 +369,7 @@ def action_flow(
 OFFLINE_SCRIPTS: dict[str, ScriptSpec] = {
     # Routing
     "EVAL-RTE-01": route_only(
-        intent=CustomerIntent.TRACKING,
+        intent=CustomerIntent.ORDER_STATUS,
         route_flags={
             "needs_order": True,
             "needs_policy": False,

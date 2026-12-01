@@ -219,7 +219,7 @@ Policy retrieval (Phase 4; never run by check/test/migrate):
                         configuration passes the live gate and is selected
 
 Phase 7 eval harness:
-  eval-validate       Validate data/evals/customer_operations_v1.json against Phase 2-5
+  eval-validate       Validate data/evals/customer_operations_v2.json against Phase 2-5
   eval-run-offline    Run offline eval harness against TEST_DATABASE_URL (rolled back)
   eval-smoke-offline  Run required offline smoke case (EVAL-AUT-10)
   eval-run-live       Run live eval harness against TEST_DATABASE_URL (forward args to CLI;

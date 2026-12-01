@@ -6,7 +6,11 @@ from support_ops.agents.definitions import (
     RULE_ID_PATTERN,
     validate_definitions,
 )
-from support_ops.agents.instructions import ORDER_INSTRUCTIONS, REQUIRED_BOUNDARY_PHRASES
+from support_ops.agents.instructions import (
+    ORDER_INSTRUCTIONS,
+    REQUIRED_BOUNDARY_PHRASES,
+    TRIAGE_INSTRUCTIONS,
+)
 from support_ops.tools.catalog import build_tool_registry
 from support_ops.tools.spec import AgentName
 
@@ -36,6 +40,22 @@ def test_instruction_boundaries() -> None:
 
 def _normalized(text: str) -> str:
     return " ".join(text.lower().split())
+
+
+def test_triage_instructions_define_single_order_status_intent() -> None:
+    text = _normalized(TRIAGE_INSTRUCTIONS)
+    assert len(TRIAGE_INSTRUCTIONS) <= MAX_INSTRUCTION_CHARS
+    assert "tracking," not in text
+    assert "order_status covers every read-only question about an order" in text
+    for clause in (
+        "where it is",
+        "shipment tracking or progress",
+        "whether it shipped, arrived, or was delivered",
+        "finding an order",
+        "whether it was cancelled, refunded, returned, or otherwise changed",
+        "requests to make a change use the action intents",
+    ):
+        assert clause in text, clause
 
 
 def test_order_instructions_define_stopping_and_discovery_contract() -> None:

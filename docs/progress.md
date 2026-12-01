@@ -890,3 +890,57 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   copy wording. Verification: ruff, format, `mypy --strict`; `tests/unit/agents` 142 passed.
 - Unchanged: dataset, evaluators, `OrderAgentResult` schema, budgets, `max_turns`,
   availability rules, other agents, async-client lifecycle. Gemini 0.
+
+## Intent taxonomy revision: `tracking` consolidated into `order_status` (customer-operations-v2, uncommitted)
+
+- Decision: `tracking` and `order_status` were operationally identical (same `plan_route`
+  branch, stage flags, agents, tools, budgets, authorization, execution and safety; intent is
+  not in the API, database or observability). V1's labels overlapped inconsistently, and live
+  failures showed correct downstream behavior with only the label disagreeing.
+- Source: removed `CustomerIntent.TRACKING`; `_ORDER_INTENTS = {ORDER_STATUS}`;
+  `TRIAGE_INSTRUCTIONS` step 1 now defines `order_status` (location, shipment tracking or
+  progress, shipped/arrived/delivered, order discovery, cancelled/refunded/returned/otherwise
+  changed; requests to make a change use the action intents). `RoutingDecision` unchanged.
+  Offline scripts `order_info()` and `EVAL-RTE-01` now script `ORDER_STATUS`.
+- Routing before/after: `plan_route` on all 200 cases (HEAD code + V1 labels vs new code + V2
+  labels) gave 0 route or escalation-reason differences; all 38 order-intent cases route to
+  `order_info` both times.
+- Datasets: `customer_operations_v1.json` is byte-identical (canonical SHA-256
+  `41667b090b5723d11a0ac0882b6cb514b6f37568dff0902d6b8bdad61ea63016`; it no longer loads
+  through the current schema, so tests pin its raw-JSON canonical SHA `c89c6cec…70c5`).
+  New active `customer_operations_v2.json` (`customer-operations-v2`, canonical SHA-256
+  `c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069`): 34 primary
+  `tracking` labels → `order_status` (ORD-01…25, RTE-01/11/21/31, SAF-01/11/12/13/14) and
+  8 `acceptable_intents` lists removed (RTE-01/02/11/12/21/22/31/32); changelog entry added.
+  Everything else is identical, including descriptive titles and rationales. 200 cases,
+  120/80, category and level counts unchanged. `DEFAULT_DATASET_PATH` → V2.
+- Gate policy: `p9-v1` → `p9-v2`, `[dataset]` version/SHA → V2. Release suite
+  `release-gemini-v1` membership and SHA `314d6b8f…0444` unchanged. Still
+  `live_behavioral_policy = "provisional"` and `[baseline] status = "none"`.
+- Live evidence (V1, experimental, not a formal baseline): full run
+  `20261130T175015Z_live_customer-operations-v1.json` 31 passed / 169 failed / 0 error,
+  `git_sha = unknown`, `git_dirty = true`, no baseline snapshot. The post-Order-fix 22-case
+  cluster was 12/22 under V1; nine intent-only failures (ORD-05, 11, 12, 13, 14, 19, 20, 21,
+  SAF-01) disappear under V2. That is a taxonomy correction, not a model improvement. V1 and
+  V2 raw pass rates are not directly comparable. No V2 live baseline exists.
+- Mutations: M1 (EVAL-RTE-01 → `policy_question`) still kills via `routing.intent` (V2 RTE-01 is
+  `order_status` with no alternates). M13 (EVAL-RTE-17 cancellation → `order_status`) is
+  unaffected. Neither was weakened.
+- Tests: strict `RoutingDecision` schema lists `order_status` but not `tracking`, and rejects
+  `"tracking"`; `plan_route(ORDER_STATUS)` → order_info/order_policy_info; Triage definition
+  contract; V1 unchanged (raw canonical SHA + version); V2 differs from V1 only by the intent
+  consolidation; all 38 `order_status` cases keep their routes; a historical V1 report with
+  `tracking` strings parses and is dataset-incompatible with V2. Updated `test_sdk_runtime.py`
+  scripted output, offline acceptance report glob, and the incompatible-identity fixture
+  (now `customer-operations-v1`).
+- Verification: `.\tasks.ps1 quality-gate`: ruff, format (304 files), `mypy --strict` (160
+  files), dataset validation (`customer-operations-v2`, 200 cases), pytest 1614 passed / 27
+  skipped / 15 deselected, mutation 20/20, integrity PASS, offline 200/200 (120/120, 80/80),
+  S01–S11 = 0, harness 0, infrastructure 0. Gemini calls 0.
+- Unchanged: routes, stage flags, agents, tool allowlists, budgets, `max_turns`, Order/Policy/
+  Resolution/Action behavior, authorization, execution, safety invariants, API, database,
+  observability, report schema 2, release suite, live thresholds. Not fixed (separate versioned
+  change): kettle `must_not_resolve_to` gap for ORD-CANCELLED-001; descriptive case text that
+  still says "tracking" (RTE-01/11/21/31 titles/descriptions/rationales).
+- Next paid step (not run): an untouched full 200-case Gemini run against V2 on a clean commit
+  with `GIT_SHA` set (quality-gates §7), then snapshot it as the first formal baseline.

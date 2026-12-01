@@ -50,7 +50,7 @@ async def test_runtime_builds_agents_once_and_runs() -> None:
             ModelStep(
                 output=(
                     assistant_message(
-                        '{"intent":"tracking","needs_order":true,"needs_policy":false,'
+                        '{"intent":"order_status","needs_order":true,"needs_policy":false,'
                         '"needs_resolution":false,"direct_escalation":false,'
                         '"clarification_question":null,"request_reason":null}'
                     ),

@@ -308,6 +308,36 @@ membership churn. An intentional change must update, in the same reviewed PR:
 Any existing baseline then becomes incompatible by design, and a new baseline must be captured.
 The suite should not be redesigned without a concrete coverage defect.
 
+### Evaluation-contract history
+
+| Policy | Dataset | Canonical SHA-256 | Status |
+|---|---|---|---|
+| `p9-v1` | `customer-operations-v1` (`data/evals/customer_operations_v1.json`) | `41667b090b5723d11a0ac0882b6cb514b6f37568dff0902d6b8bdad61ea63016` | Historical; retained unchanged |
+| `p9-v2` | `customer-operations-v2` (`data/evals/customer_operations_v2.json`) | `c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069` | Active |
+
+`customer-operations-v2` consolidates the `tracking` intent into `order_status`. The two intents
+were operationally identical (same route, stages, agents, tools, authorization and safety
+behavior) and V1's labels overlapped inconsistently. Only intent labels changed: 34 primary
+`tracking` labels became `order_status` and 8 redundant `acceptable_intents` lists were removed.
+Case IDs, messages, splits, categories, levels and every other expectation are unchanged.
+Release-suite membership (`release-gemini-v1`, membership SHA-256 `314d6b8f…0444`) is unchanged.
+V1 no longer loads through the current `CustomerIntent` schema; historical V1 JSON reports still
+parse because report summaries and checks store intents as strings, and the gates reject them as
+dataset-incompatible with V2.
+
+Live evidence measured under V1 is **experimental and not a formal baseline**:
+
+- Full 200-case run `20261130T175015Z_live_customer-operations-v1.json`: 31 passed, 169 failed,
+  0 harness/error cases; `git_sha = unknown`, `git_dirty = true`; no baseline snapshot was taken.
+- After the Order Agent tool-loop correction, the 22-case Order failure cluster measured 12/22
+  under V1. Nine of the ten remaining failures were intent-only `tracking` vs `order_status`
+  disagreements. Under V2 these are no longer failures; that change is a **taxonomy
+  correction, not a model improvement**, and must be reported separately from runtime/model
+  changes.
+
+V1 and V2 raw pass rates are not directly comparable. No V2 live baseline exists yet;
+`[baseline] status = "none"` and the live behavioral policy remains provisional (not calibrated).
+
 ## 9. Investigating a failed live case with Phoenix
 
 CI never traces. To diagnose a failed or regressed case from the gate summary:
