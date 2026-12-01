@@ -872,3 +872,21 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   exactly the 4 not_found tests. Gemini 0; full gate not rerun.
 - Unchanged: budgets, `max_turns`, schemas, dataset, evaluators, `item_ids` semantics,
   instructions, other agents, async-client lifecycle.
+
+## Order Agent tool-loop correction, step 5: Order item_ids contract (uncommitted)
+
+- Diagnosis: resolved Order cases (ORD-01, 02, 04, 06, 09, 10, 17, 25) failed only
+  `order.selection`, because the agent copied "the relevant item_ids" from `get_order` while
+  all 28 dataset cases with an `order` block (all Order level) expect `item_ids` `[]`.
+- Consumers checked, none needs non-empty `OrderAgentResult.item_ids`: `resolution_input`
+  passes only status, order_id and facts_summary (items come from the verified `get_order`
+  aggregate); `verify_order` only checks a subset (empty passes); the Phase 7 `order.selection`
+  check runs only for the 28 Order-level cases; offline `order_info` already returns `()`, and
+  `action_flow`'s non-empty IDs are read only by the subset check.
+- Changed: `ORDER_INSTRUCTIONS` step 3 now copies order_id only and says "Always return
+  item_ids as an empty list: you identify the order, and item selection happens in a later
+  step."; OUTPUT adds "item_ids is always empty." (2,484 chars; required phrases kept).
+- Tests: `test_definitions.py` contract asserts both clauses and the absence of the old
+  copy wording. Verification: ruff, format, `mypy --strict`; `tests/unit/agents` 142 passed.
+- Unchanged: dataset, evaluators, `OrderAgentResult` schema, budgets, `max_turns`,
+  availability rules, other agents, async-client lifecycle. Gemini 0.

@@ -69,8 +69,9 @@ list_customer_orders when the order ID is already known.
 that clearly matches the message, then call get_order for it. When the message describes a \
 product, a match is unique only if exactly one listed order has it in product_names and \
 truncated is false; otherwise return NEEDS_CLARIFICATION.
-3. Always call get_order before returning RESOLVED, once per order. Copy order_id and the \
-relevant item_ids exactly as get_order returned them.
+3. Always call get_order before returning RESOLVED, once per order. Copy order_id exactly as \
+get_order returned it. Always return item_ids as an empty list: you identify the order, and \
+item selection happens in a later step.
 4. A successful get_order result is authoritative and sufficient. After it succeeds, stop \
 using tools and return your OrderAgentResult. Never repeat the same lookup for the same order.
 5. If more than one order could match, return NEEDS_CLARIFICATION with one short question \
@@ -89,7 +90,7 @@ describe policy.
 
 OUTPUT
 Return only an OrderAgentResult. RESOLVED needs order_id and no clarification_question. \
-NEEDS_CLARIFICATION needs a question. NOT_FOUND has order_id null.
+NEEDS_CLARIFICATION needs a question. NOT_FOUND has order_id null. item_ids is always empty.
 
 WHEN UNSURE
 Ask one clarification question rather than guess.
