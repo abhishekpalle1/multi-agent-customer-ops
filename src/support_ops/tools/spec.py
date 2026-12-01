@@ -22,7 +22,6 @@ class ToolName(StrEnum):
     LIST_CUSTOMER_ORDERS = "list_customer_orders"
     GET_ORDER = "get_order"
     SEARCH_POLICY = "search_policy"
-    RETRIEVE_POLICY_SECTION = "retrieve_policy_section"
     CALCULATE_REFUND_AMOUNT = "calculate_refund_amount"
     PROPOSE_ACTION = "propose_action"
     ESCALATE_TO_HUMAN = "escalate_to_human"

@@ -26,7 +26,7 @@ from support_ops.rag.service import PolicyRetrievalService, shared_connection
 from support_ops.services.clock import FixedClock
 from support_ops.services.ids import SequentialIdGenerator
 from support_ops.tools.catalog import build_tool_registry, build_tool_services
-from support_ops.tools.contracts import RetrievePolicySectionOutput, SearchPolicyOutput
+from support_ops.tools.contracts import SearchPolicyOutput
 from support_ops.tools.spec import AgentName, SideEffect
 
 pytestmark = [
@@ -131,18 +131,13 @@ async def test_live_policy_agent_cites_retrieved_sections_only(
     )
     output = result.output
     assert isinstance(output, PolicyAgentResult)
-    assert any(
-        record.tool_name in {"search_policy", "retrieve_policy_section"}
-        for record in scope.records()
-    )
+    assert any(record.tool_name == "search_policy" for record in scope.records())
     retrieved: set[str] = set()
     for tool_result in scope.stage_results.get(StageName.POLICY, []):
         if tool_result.status.value != "ok" or tool_result.output is None:
             continue
         if isinstance(tool_result.output, SearchPolicyOutput):
             retrieved.update(tool_result.output.section_ids)
-        elif isinstance(tool_result.output, RetrievePolicySectionOutput):
-            retrieved.add(tool_result.output.section_id)
     assert set(output.section_ids).issubset(retrieved)
 
 

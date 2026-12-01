@@ -115,24 +115,25 @@ async def test_policy_tools(registry: ToolRegistry, make_context, fake_embedding
     assert searched.output.exact_match
 
     before = fake_embeddings.calls
-    section = await _invoke(
+    by_rule_id = await _invoke(
+        registry,
+        context=context,
+        agent=AgentName.POLICY_AGENT,
+        name="search_policy",
+        arguments={"query": "What does DMG-4.2 say?"},
+    )
+    assert by_rule_id.status.value == "ok"
+    assert by_rule_id.output.section_ids[0] == "DMG-4.2"
+    assert fake_embeddings.calls == before + 1
+
+    removed = await _invoke(
         registry,
         context=context,
         agent=AgentName.POLICY_AGENT,
         name="retrieve_policy_section",
         arguments={"section_id": "DMG-4.2"},
     )
-    assert section.status.value == "ok"
-    assert fake_embeddings.calls == before
-
-    unknown = await _invoke(
-        registry,
-        context=context,
-        agent=AgentName.POLICY_AGENT,
-        name="retrieve_policy_section",
-        arguments={"section_id": "ZZZ-9.9"},
-    )
-    assert unknown.error.code.value == "not_found"
+    assert removed.error.code.value == "unknown_tool"
 
 
 @pytest.mark.asyncio

@@ -944,3 +944,69 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   still says "tracking" (RTE-01/11/21/31 titles/descriptions/rationales).
 - Next paid step (not run): an untouched full 200-case Gemini run against V2 on a clean commit
   with `GIT_SHA` set (quality-gates §7), then snapshot it as the first formal baseline.
+
+## Docs: clarify Section 13 layer naming and L4 (2026-12-01)
+
+- `docs/architecture.md` §13 reviewed for consistency. Layers are now named L1 Agent routing,
+  L2 Tool selection, L3 Tool arguments, L4 Tool trajectory, L5 Outcome / final response, and
+  Safety. The layer table gains an "Evaluates" column, and L5 is stated to cover both the
+  persisted outcome and the final customer message.
+- Every subsection 13.1-13.6 now has the same shape: layer-named heading, one-line question,
+  example. §13.4 is deliberately short (tool trajectory = order and count of tool calls) with
+  a `ToolExpectation` example in the same case format as the others.
+- Observation (not changed): `customer-operations-v2` declares no `tools.order_constraints`,
+  so `tools.order_violation` is currently never exercised by the dataset.
+- Docs-only; no code, dataset, or gate changes.
+
+## Tool catalog: `retrieve_policy_section` removed (customer-operations-v3, uncommitted)
+
+- Decision: users never know rule IDs; every policy section fits in one chunk (max 483 chars),
+  so `search_policy` already returns the full section text, and a rule ID in its query is
+  exact-matched at rank 1. A V2 analysis found no case that needed information only
+  `retrieve_policy_section` returned (same content hash for all 12 required IDs); the 16 cases
+  that miss a rule in top-5 on the raw message are query-formulation gaps, not capability gaps.
+- Source: removed `ToolName.RETRIEVE_POLICY_SECTION`, its `ToolSpec`/handler,
+  `RetrievePolicySectionInput/Output`, its `run_scope` evidence branches, and `get_section`
+  from the `PolicyEvidenceSource` protocol. Catalog is now 8 tools; Policy agent allowlist is
+  `("search_policy",)`; Policy instructions list only `search_policy`.
+  `PolicyRetrievalService.get_section` stays as a deterministic service capability.
+- Offline scripts: every scripted Policy stage now makes one `search_policy` call with a
+  realistic customer query (POL queries as before; POL-10 uses its own message; action flows
+  use the scenario's customer request). Expected rule IDs are never used as search queries.
+  Intentional oracle: `ScriptSpec.policy_oracle_section_ids` plus
+  `evals/offline/oracle_retrieval.py` make offline `search_policy` return the real DB chunks for
+  the scripted sections (EXACT lookup, no embeddings), because offline embeddings are fake. It
+  is applied only in offline mode (`runner._run_case`, parity test), reports exact-match
+  metadata for the query actually sent, and fails if the oracle sections are not exactly the
+  active chunks. Offline 200/200 validates harness and evaluators; retrieval quality stays with
+  the Phase 4 RAG benchmark and live runs.
+- Datasets: V1 and V2 byte-identical. New active `customer_operations_v3.json`
+  (`customer-operations-v3`, canonical SHA-256
+  `bbff4aaa0f34e26f97871990f8219b8361c746ea60fe74f15ebed38b414eb8ff`): the 80 required
+  expectations `any_of: [search_policy, retrieve_policy_section]` → `[search_policy]` plus a
+  changelog entry; nothing else changed. V2 still parses but fails validation (80 × V6
+  "Unknown tool retrieve_policy_section"); tests pin its raw canonical SHA `db9d490e…bbf0`.
+  `DEFAULT_DATASET_PATH` → V3.
+- Gate policy: `p9-v2` → `p9-v3`, `[dataset]` version/SHA → V3. Release suite
+  `release-gemini-v1` membership and SHA `314d6b8f…0444` unchanged. Still provisional, no
+  baseline. V2 and V3 live pass rates are not directly comparable.
+- Tests: catalog registers 8 tools and Policy has only `search_policy`; a call to
+  `retrieve_policy_section` is `unknown_tool`; `search_policy` by rule ID returns that section
+  first; V2 unchanged (raw SHA + version); V3 differs from V2 only by the 80 expectations.
+  Updated records cancellation test (uses another tool name), live Policy test, offline
+  acceptance glob (v3) and level-executor parity (oracle applied).
+- Docs: architecture §4.3, §7.2 (8-tool catalog and removal rationale), §7.4, §13 (L2-L4
+  coverage count, V3 contract and offline-oracle note), §22.1 dataset pointer; observability span tree; quality-gates contract
+  history; data/evals/README.md; README.md; tasks.ps1 help.
+- Verification: `.\tasks.ps1 quality-gate`: ruff, format (305 files), `mypy --strict` (161
+  files), dataset validation (`customer-operations-v3`, 200 cases), pytest 1616 passed / 27
+  skipped / 15 deselected, mutation 20/20, integrity PASS, offline 200/200 (120/120, 80/80),
+  S01–S11 = 0, harness 0, infrastructure 0. Gemini calls 0. Not committed or pushed.
+## Docs: align `propose_action` description with behavior (2026-12-01)
+
+- `docs/architecture.md` §7.1 (PROPOSE category) and §7.2 (`propose_action` row) said the tool
+  "does not authorize". That contradicted §7.3 and the code: `_propose_action` calls
+  `ActionAuthorizationService.authorize` and returns its `AuthorizationResult`. Both lines now
+  say the tool submits the proposal to the service, which persists and returns the decision;
+  the agent never authorizes.
+- Docs-only; no code, dataset, or gate changes. `make check` not run.

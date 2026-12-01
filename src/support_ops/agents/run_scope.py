@@ -29,7 +29,6 @@ from support_ops.tools.contracts import (
     ExecuteActionOutput,
     GetActionStatusOutput,
     OrderDetails,
-    RetrievePolicySectionOutput,
     SearchPolicyOutput,
 )
 from support_ops.tools.errors import ToolErrorCode
@@ -232,15 +231,13 @@ class OperationRunScope:
         for result in self._ok_results(stage):
             if isinstance(result.output, SearchPolicyOutput):
                 sections.update(result.output.section_ids)
-            elif isinstance(result.output, RetrievePolicySectionOutput):
-                sections.add(result.output.section_id)
         return sections
 
     def policy_evidence(self, stage: StageName) -> tuple[PolicyEvidence, ...]:
         """Evidence returned by successful policy tool calls in ``stage``, in capture order."""
         evidence: list[PolicyEvidence] = []
         for result in self._ok_results(stage):
-            if isinstance(result.output, (SearchPolicyOutput, RetrievePolicySectionOutput)):
+            if isinstance(result.output, SearchPolicyOutput):
                 evidence.extend(result.output.evidence)
         return tuple(evidence)
 

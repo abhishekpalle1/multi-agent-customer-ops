@@ -4,13 +4,12 @@ import itertools
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
 from support_ops.domain.models import AuthContext, CaseId, DomainModel
-from support_ops.rag.contracts import PolicyEvidence, PolicyQuery, RetrievalResult
+from support_ops.rag.contracts import PolicyQuery, RetrievalResult
 from support_ops.services.action_authorization_service import ActionAuthorizationService
 from support_ops.services.action_execution_service import ActionExecutionService
 from support_ops.services.action_status_service import ActionStatusService
@@ -27,10 +26,6 @@ _CASE_ID: TypeAdapter[str] = TypeAdapter(CaseId)
 
 class PolicyEvidenceSource(Protocol):
     async def retrieve(self, query: PolicyQuery) -> RetrievalResult: ...
-
-    async def get_section(
-        self, section_id: str, *, as_of: datetime | None
-    ) -> tuple[PolicyEvidence, ...]: ...
 
 
 class ToolInvocationGuard(Protocol):

@@ -97,11 +97,9 @@ eval.case                                  (evaluation runs only)
     │   │   └── tool.<name>
     │   └── agent.policy
     │       ├── llm.policy
-    │       ├── tool.search_policy
-    │       │   └── rag.policy_search
-    │       │       └── rag.embed_query
-    │       └── tool.retrieve_policy_section
-    │           └── rag.policy_section_lookup
+    │       └── tool.search_policy
+    │           └── rag.policy_search
+    │               └── rag.embed_query
     ├── agent.resolution
     │   └── tool.propose_action
     │       └── authority.authorize

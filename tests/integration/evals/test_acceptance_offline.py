@@ -62,7 +62,7 @@ def test_full_offline_run_acceptance_and_isolation(
     assert metric_denominators["level:policy"] == 40
     assert metric_denominators["level:resolution"] == 40
     assert metric_denominators["level:end_to_end"] == 55
-    markdown_files = list(tmp_path.glob("*_offline_customer-operations-v2.md"))
+    markdown_files = list(tmp_path.glob("*_offline_customer-operations-v3.md"))
     assert len(markdown_files) == 1
     markdown = markdown_files[0].read_text(encoding="utf-8")
     assert "Core 120/120 · Challenge 80/80 · Overall 200/200" in markdown

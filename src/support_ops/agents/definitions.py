@@ -66,7 +66,7 @@ AGENT_DEFINITIONS: tuple[AgentDefinition, ...] = (
         name=AgentName.POLICY_AGENT,
         instructions=POLICY_INSTRUCTIONS,
         output_type=PolicyAgentResult,
-        tool_names=("retrieve_policy_section", "search_policy"),
+        tool_names=("search_policy",),
         max_turns=6,
     ),
     AgentDefinition(

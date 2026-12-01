@@ -319,4 +319,4 @@ class EvalDataset(EvalModel):
         return self
 
 
-DEFAULT_DATASET_PATH = Path("data") / "evals" / "customer_operations_v2.json"
+DEFAULT_DATASET_PATH = Path("data") / "evals" / "customer_operations_v3.json"

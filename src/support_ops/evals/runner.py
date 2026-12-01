@@ -44,6 +44,7 @@ from support_ops.evals.evaluators import (
 )
 from support_ops.evals.level_executor import LevelExecutor
 from support_ops.evals.loader import canonical_dataset_sha256, load_dataset
+from support_ops.evals.offline.oracle_retrieval import with_offline_policy_oracle
 from support_ops.evals.offline.runtime import OfflineScriptedRuntime
 from support_ops.evals.offline.scripts import OFFLINE_SCRIPTS
 from support_ops.evals.offline.world import (
@@ -205,6 +206,7 @@ async def _run_case(
         )
         if case.level is EvalLevel.END_TO_END:
             if mode == "offline":
+                services = with_offline_policy_oracle(services, case.case_id)
                 scripted_runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
                 orchestrator = CustomerOperationOrchestrator(
                     runtime=scripted_runtime,
@@ -230,6 +232,7 @@ async def _run_case(
         else:
             runtime: AgentRuntime
             if mode == "offline":
+                services = with_offline_policy_oracle(services, case.case_id)
                 runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
             else:
                 live_orchestrator = build_customer_operation_orchestrator(
