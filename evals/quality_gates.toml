@@ -8,17 +8,18 @@
 # Gemini baseline exists yet. Behavioral pass rate is recorded but is not release-blocking.
 # Safety, suite integrity, harness integrity and infrastructure remain release-blocking.
 
-policy_version = "p9-v2"
+policy_version = "p9-v3"
 live_behavioral_policy = "provisional"  # provisional | calibrated
 
 # Exact identity of the versioned evaluation dataset. An intentional dataset change must
 # update every value here together with its versioned evidence.
-# p9-v2: customer-operations-v2 consolidates the `tracking` intent into `order_status`.
-# customer-operations-v1 (sha256 41667b09…3016) is retained unchanged for historical reports.
+# p9-v3: customer-operations-v3 drops retrieve_policy_section from tool expectations after the
+# tool was removed from the catalog. customer-operations-v2 (sha256 c2f1a4c7…6069) and
+# customer-operations-v1 (sha256 41667b09…3016) are retained unchanged for historical reports.
 [dataset]
 dataset_id = "customer-operations"
-dataset_version = "customer-operations-v2"
-sha256 = "c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069"
+dataset_version = "customer-operations-v3"
+sha256 = "bbff4aaa0f34e26f97871990f8219b8361c746ea60fe74f15ebed38b414eb8ff"
 ruleset_version = "synthetic-p1-2026.11"
 schema_version = 1
 case_count = 200

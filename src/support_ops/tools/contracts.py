@@ -149,15 +149,6 @@ class SearchPolicyOutput(DomainModel):
     retrieval_config_version: str
 
 
-class RetrievePolicySectionInput(DomainModel):
-    section_id: RuleSectionId
-
-
-class RetrievePolicySectionOutput(DomainModel):
-    section_id: RuleSectionId
-    evidence: tuple[PolicyEvidence, ...]
-
-
 class CalculateRefundAmountInput(DomainModel):
     order_id: OrderId
     reason: RequestReason

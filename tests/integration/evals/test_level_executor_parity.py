@@ -20,6 +20,7 @@ from support_ops.domain.models import AuthContext
 from support_ops.evals.contracts import CaseRunRecord
 from support_ops.evals.level_executor import LevelExecutor
 from support_ops.evals.loader import load_dataset
+from support_ops.evals.offline.oracle_retrieval import with_offline_policy_oracle
 from support_ops.evals.offline.runtime import OfflineScriptedRuntime
 from support_ops.evals.offline.scripts import OFFLINE_SCRIPTS
 from support_ops.evals.offline.world import (
@@ -76,6 +77,7 @@ def _run_level(
         ids=SequentialIdGenerator(prefix=f"LP{case.case_id[-2:]}"),
         fakes=FakeProviders(),
     )
+    services = with_offline_policy_oracle(services, case.case_id)
     runtime = CaptureRuntime(OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id))
     executor = LevelExecutor(
         runtime=runtime,
@@ -107,6 +109,7 @@ def _run_e2e(
         ids=SequentialIdGenerator(prefix=f"EP{case.case_id[-2:]}"),
         fakes=FakeProviders(),
     )
+    services = with_offline_policy_oracle(services, case.case_id)
     runtime = CaptureRuntime(OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id))
     orchestrator = CustomerOperationOrchestrator(
         runtime=runtime,

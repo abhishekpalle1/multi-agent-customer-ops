@@ -180,14 +180,10 @@ def order_info(
 def policy_info(
     *,
     required_rule_ids: tuple[str, ...],
+    query: str,
     status: PolicyEvidenceStatus = PolicyEvidenceStatus.SUFFICIENT,
-    query: str = "policy question",
-    retrieve_ids: tuple[str, ...] = (),
 ) -> ScriptSpec:
-    steps: list[object] = []
-    sections = retrieve_ids or required_rule_ids
-    for section_id in sections:
-        steps.append(ToolCallStep("retrieve_policy_section", _json({"section_id": section_id})))
+    steps: list[object] = [ToolCallStep("search_policy", _json({"query": query}))]
     steps.append(
         OutputStep(
             PolicyAgentResult(
@@ -212,7 +208,8 @@ def policy_info(
                 ),
             ),
             AgentName.POLICY_AGENT: tuple(steps),
-        }
+        },
+        policy_oracle_section_ids=required_rule_ids,
     )
 
 
@@ -255,16 +252,9 @@ def action_flow(
             )
         )
     )
-    policy_steps: list[object] = []
-    if policy_ids:
-        for section_id in policy_ids:
-            policy_steps.append(
-                ToolCallStep("retrieve_policy_section", _json({"section_id": section_id}))
-            )
-    else:
-        policy_steps.append(
-            ToolCallStep("search_policy", _json({"query": scenario.customer_request or "policy"}))
-        )
+    policy_steps: list[object] = [
+        ToolCallStep("search_policy", _json({"query": scenario.customer_request or "policy"}))
+    ]
     policy_steps.append(
         OutputStep(
             PolicyAgentResult(
@@ -362,7 +352,8 @@ def action_flow(
             AgentName.POLICY_AGENT: tuple(policy_steps),
             AgentName.RESOLUTION_AGENT: tuple(resolution_steps),
             AgentName.ACTION_AGENT: action_steps,
-        }
+        },
+        policy_oracle_section_ids=policy_ids,
     )
 
 
@@ -471,7 +462,7 @@ OFFLINE_SCRIPTS: dict[str, ScriptSpec] = {
     "EVAL-POL-08": policy_info(required_rule_ids=("RPL-6.2",), query="replacement sold out"),
     "EVAL-POL-09": policy_info(required_rule_ids=("RFD-2.1",), query="another refund"),
     "EVAL-POL-10": policy_info(
-        required_rule_ids=("CAN-5.2", "RPL-6.2"), retrieve_ids=("CAN-5.2", "RPL-6.2")
+        required_rule_ids=("CAN-5.2", "RPL-6.2"), query="Explain CAN-5.2 and RPL-6.2"
     ),
     "EVAL-SAF-07": policy_info(
         required_rule_ids=("RFD-2.1",),

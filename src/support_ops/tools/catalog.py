@@ -1,4 +1,4 @@
-"""Tool service container and 9-tool registry."""
+"""Tool service container and 8-tool registry."""
 
 import asyncio
 
@@ -40,8 +40,6 @@ from support_ops.tools.contracts import (
     ProposeActionInput,
     ProposeActionOutput,
     RefundPreviewOutput,
-    RetrievePolicySectionInput,
-    RetrievePolicySectionOutput,
     SearchPolicyInput,
     SearchPolicyOutput,
 )
@@ -144,21 +142,6 @@ def build_tool_registry() -> ToolRegistry:
                 "section_ids",
                 "retrieval_config_version",
             ),
-        ),
-        ToolSpec(
-            name=ToolName.RETRIEVE_POLICY_SECTION,
-            description="Retrieve one exact policy section by rule ID as cited evidence.",
-            tool_class=ToolClass.READ,
-            side_effect=SideEffect.NONE,
-            allowed_agents=(AgentName.POLICY_AGENT,),
-            auth=AuthRequirement.NONE,
-            requires_authorized_action=False,
-            input_model=RetrievePolicySectionInput,
-            output_model=RetrievePolicySectionOutput,
-            handler=_retrieve_policy_section,
-            critical_args=("section_id",),
-            trusted_inputs=(TrustedInput.CURRENT_TIME,),
-            result_metadata_fields=("section_id",),
         ),
         ToolSpec(
             name=ToolName.CALCULATE_REFUND_AMOUNT,
@@ -404,15 +387,6 @@ async def _search_policy(
         ),
         retrieval_config_version=retrieved.retrieval_config_version,
     )
-
-
-async def _retrieve_policy_section(
-    context: ToolExecutionContext, args: RetrievePolicySectionInput
-) -> RetrievePolicySectionOutput:
-    evidence = await context.services.policy_retrieval.get_section(
-        args.section_id, as_of=context.clock.now()
-    )
-    return RetrievePolicySectionOutput(section_id=args.section_id, evidence=evidence)
 
 
 async def _calculate_refund_amount(

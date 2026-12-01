@@ -101,7 +101,7 @@ _REGISTRY = ToolRegistry(
         _spec(ToolName.GET_ORDER, _not_found),
         _spec(ToolName.LIST_CUSTOMER_ORDERS, _unavailable),
         _spec(ToolName.GET_ACTION_STATUS, _mismatch),
-        _spec(ToolName.RETRIEVE_POLICY_SECTION, _cancelled),
+        _spec(ToolName.CALCULATE_REFUND_AMOUNT, _cancelled),
     )
 )
 
@@ -339,12 +339,12 @@ async def test_cancellation_is_recorded_then_span_is_error_cancelled() -> None:
         await _REGISTRY.invoke(
             context,
             agent=AgentName.ORDER_AGENT,
-            tool_name="retrieve_policy_section",
+            tool_name="calculate_refund_amount",
             arguments={"value": 1},
         )
 
     (record,) = recorder.records()
-    span = one(exporter, "tool.retrieve_policy_section")
+    span = one(exporter, "tool.calculate_refund_amount")
     assert record.error_code is ToolErrorCode.INTERNAL_ERROR
     assert is_error(span)
     assert attrs(span)["error.type"] == "cancelled"

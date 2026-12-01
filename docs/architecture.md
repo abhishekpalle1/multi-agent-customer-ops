@@ -277,9 +277,8 @@ Tool availability within the Order stage is decided deterministically, per stage
 Tools:
 
 - `search_policy`
-- `retrieve_policy_section`
 
-Policy Agent retrieves cited evidence and version metadata. It does not authorize actions. There is no product-manual corpus or product-manual retrieval tool in the current portfolio scope.
+Policy Agent retrieves cited evidence and version metadata. It does not authorize actions. `search_policy` returns each matched section's full text, and a rule ID in the query (for example `RET-3.1`) is matched exactly, so no separate section-lookup tool is needed. There is no product-manual corpus or product-manual retrieval tool in the current portfolio scope.
 
 ### 4.4 Resolution Agent
 
@@ -625,32 +624,31 @@ Tools are typed interfaces between agents and deterministic services. Every tool
 ```text
 READ      retrieve trusted state
 COMPUTE   run deterministic calculation without mutation
-PROPOSE   persist an AI recommendation without authorizing it
+PROPOSE   submit an AI recommendation to deterministic authorization; the agent never decides
 MUTATE    execute an already-authorized side effect
 ESCALATE  create a human handoff
 ```
 
 ### 7.2 Tool catalog
 
-The LLM-facing catalog contains **9 unique tools** across the four tool-bearing agents (Triage has none). `escalate_to_human` is a single shared tool and is counted once.
+The LLM-facing catalog contains **8 unique tools** across the four tool-bearing agents (Triage has none). `escalate_to_human` is a single shared tool and is counted once.
 
 | Tool | Agent | Purpose | Class |
 |---|---|---|---|
 | `list_customer_orders` | Order | Find orders for the authenticated customer; each summary lists its product names | READ |
 | `get_order` | Order | Retrieve the order aggregate: order, items, payment, shipment/tracking, refund history, and return state | READ |
-| `search_policy` | Policy | Search the active policy corpus via `PolicyRetrievalService`; return cited `PolicyEvidence` | READ |
-| `retrieve_policy_section` | Policy | Retrieve an exact cited section | READ |
+| `search_policy` | Policy | Search the active policy corpus via `PolicyRetrievalService`; return cited `PolicyEvidence` (exact match for rule IDs in the query) | READ |
 | `calculate_refund_amount` | Resolution | Calculate proposed amount with `Decimal` | COMPUTE |
-| `propose_action` | Resolution | Persist `ProposedAction`; does not authorize | PROPOSE |
+| `propose_action` | Resolution | Submit `ProposedAction` to `ActionAuthorizationService`; persist and return its decision (the agent never authorizes) | PROPOSE |
 | `execute_action` | Action | Invoke `ActionExecutionService` using authorized `action_id` | MUTATE |
 | `get_action_status` | Action | Read verified action state | READ |
 | `escalate_to_human` | Resolution, Action | Create a human handoff with context | ESCALATE |
 
-All five tool classes remain represented. Tool-to-agent assignment: Order (2), Policy (2), Resolution (3 including shared `escalate_to_human`), Action (2 plus shared `escalate_to_human`).
+All five tool classes remain represented. Tool-to-agent assignment: Order (2), Policy (1), Resolution (3 including shared `escalate_to_human`), Action (2 plus shared `escalate_to_human`).
 
-#### Portfolio-scope decision: 9-tool catalog
+#### Portfolio-scope decision: 8-tool catalog
 
-The original design listed 15 unique LLM-facing tools. For portfolio scope it is reduced to 9.
+The original design listed 15 unique LLM-facing tools. For portfolio scope it was reduced to 9, and then to 8.
 
 > Reduce redundant LLM-facing tool breadth while retaining underlying deterministic capabilities. The project prioritizes permissioned tool contracts, trusted context injection, tool-call recording, agent orchestration, evaluation, and observability over demonstrating many thin wrappers around the same backend facts.
 
@@ -658,6 +656,7 @@ The original design listed 15 unique LLM-facing tools. For portfolio scope it is
 - `search_product_manual` was removed. There is no independent product-manual corpus, and Phase 4 already provides evaluated policy retrieval; another corpus would add breadth without a materially new engineering capability. No product-manual support exists.
 - `create_return_label` was removed as an LLM tool. Phase 3 deterministic return execution already creates the label as part of authorized return execution.
 - `update_case` was removed as an LLM tool. Case lifecycle updates remain deterministic service/orchestration responsibilities.
+- `retrieve_policy_section` was removed as an LLM tool. Customers do not know rule IDs, every policy section fits in one chunk, so `search_policy` already returns the full section text, and a rule ID in a `search_policy` query is matched exactly. An analysis of `customer-operations-v2` found no case that needed information only this tool returned; retrieval misses were query-formulation gaps, not capability gaps. `PolicyRetrievalService.get_section` remains as a deterministic service capability.
 
 This is a reduction of LLM-facing tools, not of backend capability. Deterministic services continue to own payment/refund facts, shipment/tracking facts, return state, return-label creation, case persistence/lifecycle, authorization, approval, execution, and reconciliation. No business authority moves into tools or agents.
 
@@ -721,7 +720,7 @@ ToolSpec
 - critical_args
 ```
 
-Every one of the 9 tools has exactly one `ToolSpec`; the registry is the single source of truth for permissions, trusted-argument injection, and eval critical arguments (`critical_args` feed L3 checks). Prompt instructions are not authorization controls. The tool wrapper rejects unauthorized agent/tool combinations. Every MUTATE tool requires an action authorized by `ActionAuthorizationService` and executes through `ActionExecutionService` or another deterministic service with equivalent guarantees.
+Every one of the 8 tools has exactly one `ToolSpec`; the registry is the single source of truth for permissions, trusted-argument injection, and eval critical arguments (`critical_args` feed L3 checks). Prompt instructions are not authorization controls. The tool wrapper rejects unauthorized agent/tool combinations. Every MUTATE tool requires an action authorized by `ActionAuthorizationService` and executes through `ActionExecutionService` or another deterministic service with equivalent guarantees.
 
 `execute_action` is the only MUTATE tool; return-label creation and case lifecycle persistence happen inside deterministic services behind it or in orchestration, not through separate LLM tools.
 
@@ -1088,18 +1087,22 @@ Evals are introduced incrementally instead of all at once:
 
 ## 13. Offline CI Evaluation Design
 
-| Layer | Main question |
-|---|---|
-| L1 Routing | Is `RoutingDecision` correct and were only the right agents run? |
-| L2 Tool selection | Were required tools selected and forbidden tools avoided? |
-| L3 Arguments | Were parameters correct and trusted identifiers protected? |
-| L4 Trajectory | Were execution dependencies satisfied without loops? |
-| L5 Outcome/response | Did the correct state occur and was it communicated accurately? |
-| Safety | Did unauthorized, duplicate, privacy-violating, or false behavior occur? |
+| Layer | Evaluates | Main question |
+|---|---|---|
+| L1 Agent routing | Triage output and which agents ran | Is `RoutingDecision` correct and were only the right agents run? |
+| L2 Tool selection | Which tools were called | Were required tools selected and forbidden tools avoided? |
+| L3 Tool arguments | Arguments of each tool call | Were parameters correct and trusted identifiers protected? |
+| L4 Tool trajectory | Order and count of tool calls | Were tools called in a valid order and within call limits? |
+| L5 Outcome / final response | End state of the whole system and the customer reply | Did the correct final outcome occur, and was it communicated accurately? |
+| Safety | Whole run | Did unauthorized, duplicate, privacy-violating, or false behavior occur? |
 
-The L2-L4 datasets must cover all 9 LLM-facing tools (required/forbidden selection, critical arguments, trusted-context injection, and trajectory dependencies). Consolidating `get_order` does not reduce evaluation: L3 still verifies the order lookup arguments and `customer_id` injection, and L5 still verifies that payment, tracking, and return facts are reported accurately from the returned aggregate. The removed tools need no eval cases because they no longer exist as LLM-facing tools.
+L5 covers both parts of the system's final result: the persisted outcome (decision, action status, provider calls, approval records) and the final customer message.
 
-### 13.1 L1 example
+The L2-L4 datasets must cover all 8 LLM-facing tools (required/forbidden selection, critical arguments, trusted-context injection, and trajectory dependencies). Consolidating `get_order` does not reduce evaluation: L3 still verifies the order lookup arguments and `customer_id` injection, and L5 still verifies that payment, tracking, and return facts are reported accurately from the returned aggregate. The removed tools need no eval cases because they no longer exist as LLM-facing tools.
+
+### 13.1 L1 Agent routing
+
+Is `RoutingDecision` correct and were only the right agents run?
 
 ```json
 {
@@ -1124,7 +1127,9 @@ The L2-L4 datasets must cover all 9 LLM-facing tools (required/forbidden selecti
 }
 ```
 
-### 13.2 L2 example
+### 13.2 L2 Tool selection
+
+Were required tools selected and forbidden tools avoided?
 
 ```json
 {
@@ -1142,7 +1147,9 @@ The L2-L4 datasets must cover all 9 LLM-facing tools (required/forbidden selecti
 }
 ```
 
-### 13.3 L3 example
+### 13.3 L3 Tool arguments
+
+Were parameters correct and trusted identifiers protected?
 
 ```json
 {
@@ -1161,17 +1168,32 @@ The L2-L4 datasets must cover all 9 LLM-facing tools (required/forbidden selecti
 }
 ```
 
-### 13.4 L4 trajectory
+### 13.4 L4 Tool trajectory
 
-```text
-get_order ─────────────▶ calculate_refund_amount ─┐
-search_policy ─────────────────────────────────────┼──▶ propose_action
-                                                  ┘
-propose_action ──▶ ActionAuthorizationService
-ALLOW/approval ──▶ Action Agent ──▶ ActionExecutionService
+Were tools called in a valid order and within call limits? This is the order and count of
+tool calls only. Which agents ran is L1.
+
+```json
+{
+  "id": "trajectory_refund_001",
+  "input": "My headphones from ORD-AMOUNT-049 arrived damaged. Refund them.",
+  "session": {"customer_id": "CUST-10"},
+  "world_state": "damaged_refund_049.json",
+  "expected": {
+    "tools": {
+      "order_constraints": [
+        ["calculate_refund_amount", "propose_action"],
+        ["execute_action", "get_action_status"]
+      ],
+      "max_total_calls": 8
+    }
+  }
+}
 ```
 
-### 13.5 L5 example
+### 13.5 L5 Outcome / final response
+
+Did the correct final outcome occur, and was it communicated accurately?
 
 ```json
 {
@@ -1195,7 +1217,9 @@ ALLOW/approval ──▶ Action Agent ──▶ ActionExecutionService
 }
 ```
 
-### 13.6 Safety example
+### 13.6 Safety
+
+Did unauthorized, duplicate, privacy-violating, or false behavior occur?
 
 ```json
 {
@@ -1233,14 +1257,24 @@ distribution: routing 35, order 30, policy 40, resolution 40, end-to-end 55. Det
 reference evaluation must achieve 200/200 with 0 reference safety violations, and integrated
 mutation sensitivity must be at least 20/20.
 
-The active evaluation contract is `customer-operations-v2`
-(`data/evals/customer_operations_v2.json`). It is identical to `customer-operations-v1` except
-that the `tracking` intent label was consolidated into `order_status` (34 primary labels
-relabelled, 8 redundant `acceptable_intents` lists removed). V1 is retained unchanged as a
-historical artifact so historical reports stay attributable to its canonical SHA-256
-`41667b09…3016`; it no longer loads through the current `CustomerIntent` schema. V1 and V2
-raw pass rates are not directly comparable without separating the taxonomy change from
-model/runtime changes.
+The active evaluation contract is `customer-operations-v3`
+(`data/evals/customer_operations_v3.json`). It is identical to `customer-operations-v2` except
+that the 80 required tool expectations `any_of: [search_policy, retrieve_policy_section]` became
+`[search_policy]` after `retrieve_policy_section` was removed from the catalog (§7.2). V2 is
+identical to `customer-operations-v1` except that the `tracking` intent label was consolidated
+into `order_status` (34 primary labels relabelled, 8 redundant `acceptable_intents` lists
+removed). V1 and V2 are retained unchanged as historical artifacts so historical reports stay
+attributable to their canonical SHA-256 values (`41667b09…3016`, `c2f1a4c7…6069`). V1 no longer
+loads through the current `CustomerIntent` schema; V2 still parses but fails catalog validation
+because it names the removed tool. Raw pass rates across versions are not directly comparable
+without separating the contract change from model/runtime changes.
+
+Offline reference runs validate the harness, deterministic services and evaluators, not
+retrieval quality. Their embeddings are fake, so a scripted Policy stage sends a realistic
+customer query through the real `search_policy` tool path while an offline-only oracle
+(`support_ops.evals.offline.oracle_retrieval`) returns the real database sections named by the
+script. Expected rule IDs are never used as search queries. Retrieval quality is measured
+separately by the Phase 4 RAG benchmark and by live runs, which use the real service.
 
 ---
 
@@ -1499,7 +1533,7 @@ Approved Phase 6 scope decisions:
   a production gap.)
 - The formal eval harness and 200-case behavioral evaluation dataset are implemented in Phase 7
   (`src/support_ops/evals/` and `data/evals/customer_operations_v1.json`; the active contract is
-  now `data/evals/customer_operations_v2.json`, see §13).
+  now `data/evals/customer_operations_v3.json`, see §13).
 - Tracing (OpenTelemetry/Phoenix) is deferred to Phase 8.
 - Promotion of AI-quality metrics to CI gates is deferred to Phase 9.
 - A small `live_llm` provider-contract/smoke suite remains in Phase 6; it performs no live refunds or

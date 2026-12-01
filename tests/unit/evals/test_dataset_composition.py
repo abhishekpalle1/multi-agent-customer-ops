@@ -10,10 +10,13 @@ from support_ops.agents.decisions import plan_route
 from support_ops.evals.loader import DATASET_PATH, load_dataset
 
 V1_PATH = DATASET_PATH.with_name("customer_operations_v1.json")
+V2_PATH = DATASET_PATH.with_name("customer_operations_v2.json")
 # sha256 of V1's raw JSON in canonical form (sort_keys, compact separators). The V1 model
 # canonical SHA 41667b09…3016 recorded in historical reports needs the removed `tracking`
 # enum value, so V1 is pinned by its raw content instead.
 V1_RAW_CANONICAL_SHA256 = "c89c6cec4940d75cd916543bd3223572b78a7f7b1f0b59c6ae390e5ac94e70c5"
+# V2 (model canonical SHA c2f1a4c7…6069) names the removed retrieve_policy_section tool.
+V2_RAW_CANONICAL_SHA256 = "db9d490e2449d32ff478b3debee04defb514b8a85e593fe644c45876f102bbf0"
 
 
 def _raw(path: Path) -> dict[str, Any]:
@@ -21,16 +24,28 @@ def _raw(path: Path) -> dict[str, Any]:
     return data
 
 
+def _raw_canonical_sha256(data: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def test_historical_v1_dataset_is_unchanged() -> None:
     v1 = _raw(V1_PATH)
-    canonical = json.dumps(v1, sort_keys=True, separators=(",", ":")).encode()
 
-    assert hashlib.sha256(canonical).hexdigest() == V1_RAW_CANONICAL_SHA256
+    assert _raw_canonical_sha256(v1) == V1_RAW_CANONICAL_SHA256
     assert v1["metadata"]["dataset_version"] == "customer-operations-v1"
 
 
+def test_historical_v2_dataset_is_unchanged() -> None:
+    v2 = _raw(V2_PATH)
+
+    assert _raw_canonical_sha256(v2) == V2_RAW_CANONICAL_SHA256
+    assert v2["metadata"]["dataset_version"] == "customer-operations-v2"
+
+
 def test_v2_differs_from_v1_only_by_order_intent_consolidation() -> None:
-    v1, v2 = _raw(V1_PATH), _raw(DATASET_PATH)
+    v1, v2 = _raw(V1_PATH), _raw(V2_PATH)
 
     def without_intent_labels(data: dict[str, Any]) -> dict[str, Any]:
         stripped = copy.deepcopy(data)
@@ -54,6 +69,26 @@ def test_v2_differs_from_v1_only_by_order_intent_consolidation() -> None:
             assert "acceptable_intents" not in after
         else:
             assert after == before
+
+
+def test_v3_differs_from_v2_only_by_removing_retrieve_policy_section() -> None:
+    v2, v3 = _raw(V2_PATH), _raw(DATASET_PATH)
+    removed = "retrieve_policy_section"
+    changed = 0
+    for case in v2["cases"]:
+        for requirement in case.get("tools", {}).get("required", ()):
+            if removed in requirement["any_of"]:
+                assert requirement["any_of"] == ["search_policy", removed], case["case_id"]
+                requirement["any_of"] = ["search_policy"]
+                changed += 1
+    assert changed == 80
+    assert removed not in json.dumps(v3["cases"])
+    assert v3["metadata"]["dataset_version"] == "customer-operations-v3"
+    assert v3["metadata"]["changelog"][:-1] == v2["metadata"]["changelog"]
+    for data in (v2, v3):
+        data["metadata"].pop("dataset_version")
+        data["metadata"].pop("changelog")
+    assert v2 == v3
 
 
 def test_order_status_cases_keep_their_derived_routes() -> None:

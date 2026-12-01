@@ -129,12 +129,14 @@ If script execution is blocked, run `powershell -ExecutionPolicy Bypass -File .\
 | Run Phase 7 live eval harness (`--all`, `--release-suite` or a selector required) | `.\tasks.ps1 eval-run-live -- ...` | `make eval-run-live ARGS='...'` |
 | Render a saved eval report | `.\tasks.ps1 eval-report -- ...` | `make eval-report ARGS='...'` |
 
-The active behavioral evaluation dataset is `customer-operations-v2` (200 cases): 120 core and
+The active behavioral evaluation dataset is `customer-operations-v3` (200 cases): 120 core and
 80 challenge. Distribution is 35 routing, 25 order/tools, 35 policy grounding, 35
 resolution/arguments, 35 authorization/execution, and 35 safety/adversarial cases with level
-coverage of 35 routing, 30 order, 40 policy, 40 resolution, and 55 end-to-end runs. V2 only
-consolidates the `tracking` intent into `order_status`; `customer-operations-v1` is retained
-unchanged for historical reports (see [data/evals/README.md](data/evals/README.md)).
+coverage of 35 routing, 30 order, 40 policy, 40 resolution, and 55 end-to-end runs. V2
+consolidated the `tracking` intent into `order_status`; V3 only drops the removed
+`retrieve_policy_section` tool from tool expectations. `customer-operations-v1` and
+`customer-operations-v2` are retained unchanged for historical reports (see
+[data/evals/README.md](data/evals/README.md)).
 
 Evaluation policy (enforced from Phase 9; see [docs/quality-gates.md](docs/quality-gates.md)):
 - Feature → develop: deterministic/reference checks only (200 cases + mutations + zero safety), 0 Gemini cases.

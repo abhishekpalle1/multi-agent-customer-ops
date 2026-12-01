@@ -110,7 +110,7 @@ def _spec(
     )
 
 
-def test_catalog_registers_nine_tools_and_allowlist_matrix() -> None:
+def test_catalog_registers_eight_tools_and_allowlist_matrix() -> None:
     registry = build_tool_registry()
     assert registry.names() == (
         "calculate_refund_amount",
@@ -120,7 +120,6 @@ def test_catalog_registers_nine_tools_and_allowlist_matrix() -> None:
         "get_order",
         "list_customer_orders",
         "propose_action",
-        "retrieve_policy_section",
         "search_policy",
     )
     assert registry.tools_for(AgentName.TRIAGE_AGENT) == ()
@@ -128,10 +127,7 @@ def test_catalog_registers_nine_tools_and_allowlist_matrix() -> None:
         "get_order",
         "list_customer_orders",
     )
-    assert registry.tools_for(AgentName.POLICY_AGENT) == (
-        "retrieve_policy_section",
-        "search_policy",
-    )
+    assert registry.tools_for(AgentName.POLICY_AGENT) == ("search_policy",)
     assert registry.tools_for(AgentName.RESOLUTION_AGENT) == (
         "calculate_refund_amount",
         "escalate_to_human",

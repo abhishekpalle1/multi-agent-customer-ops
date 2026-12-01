@@ -46,6 +46,8 @@ class SleepStep:
 @dataclass(frozen=True, slots=True)
 class ScriptSpec:
     stages: Mapping[AgentName, tuple[object, ...]]
+    # Offline-only oracle: search_policy returns exactly these sections (see oracle_retrieval).
+    policy_oracle_section_ids: tuple[str, ...] = ()
 
 
 class OfflineScriptedRuntime(AgentRuntime):

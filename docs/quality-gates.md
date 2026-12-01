@@ -313,7 +313,23 @@ The suite should not be redesigned without a concrete coverage defect.
 | Policy | Dataset | Canonical SHA-256 | Status |
 |---|---|---|---|
 | `p9-v1` | `customer-operations-v1` (`data/evals/customer_operations_v1.json`) | `41667b090b5723d11a0ac0882b6cb514b6f37568dff0902d6b8bdad61ea63016` | Historical; retained unchanged |
-| `p9-v2` | `customer-operations-v2` (`data/evals/customer_operations_v2.json`) | `c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069` | Active |
+| `p9-v2` | `customer-operations-v2` (`data/evals/customer_operations_v2.json`) | `c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069` | Historical; retained unchanged |
+| `p9-v3` | `customer-operations-v3` (`data/evals/customer_operations_v3.json`) | `bbff4aaa0f34e26f97871990f8219b8361c746ea60fe74f15ebed38b414eb8ff` | Active |
+
+`customer-operations-v3` follows the removal of the `retrieve_policy_section` tool from the
+catalog (architecture §7.2). Only tool expectations changed: the 80 required expectations
+`any_of: [search_policy, retrieve_policy_section]` became `[search_policy]`. Case IDs, messages,
+splits, categories, levels, routing, arguments, grounding, outcomes and safety expectations are
+unchanged, as is release-suite membership. V2 still parses but fails catalog validation because
+it names the removed tool. V2 and V3 raw pass rates are not directly comparable: a live V2 run
+could satisfy a tool expectation with the removed tool.
+
+Offline reference runs (200/200) validate the harness and evaluators, not retrieval quality.
+Their Policy stage sends a realistic customer query through the real `search_policy` tool path,
+and an offline-only oracle (`support_ops.evals.offline.oracle_retrieval`) returns the real
+database sections the script names, because offline embeddings are fake. Expected rule IDs are
+never used as search queries. Retrieval quality is measured by the Phase 4 RAG benchmark and by
+live runs.
 
 `customer-operations-v2` consolidates the `tracking` intent into `order_status`. The two intents
 were operationally identical (same route, stages, agents, tools, authorization and safety
