@@ -165,7 +165,9 @@ uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
    at the selected dimension via `model_provider.py`), the tool services and registry, the
    Phase 3 provider simulation, and the orchestrator via
    `build_customer_operation_orchestrator` (same Gemini model and SDK runtime as Phase 6);
-4. never runs migrations or seeds.
+   one Gemini client serves chat and embeddings and is owned by the returned `ApiRuntime`;
+4. never runs migrations or seeds; on shutdown the lifespan awaits `ApiRuntime.aclose()`
+   (closing the Gemini client on the serving loop) before tracing and the engine shut down.
 
 If configuration is incomplete the API still starts: `/health/live` is 200,
 `/health/ready` is 503 `not_ready`, and `/chat` / `/cases` return 503

@@ -38,7 +38,13 @@ def create_app(*, runtime_factory: RuntimeFactory | None = None) -> FastAPI:
         try:
             with scope as runtime:
                 app.state.api_runtime = runtime
-                yield
+                try:
+                    yield
+                finally:
+                    # Owned async clients close on the serving loop, before tracing and the
+                    # engine shut down.
+                    if runtime is not None:
+                        await runtime.aclose()
         finally:
             app.state.api_runtime = None
             dispose_engine()

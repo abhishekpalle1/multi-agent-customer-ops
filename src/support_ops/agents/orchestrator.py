@@ -7,6 +7,8 @@ assembly. Python controls every transition; models never choose the next agent.
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated
@@ -49,7 +51,7 @@ from support_ops.agents.decisions import (
     verify_resolution,
 )
 from support_ops.agents.definitions import OrchestrationLimits
-from support_ops.agents.model_provider import build_chat_model
+from support_ops.agents.model_provider import ChatModel, open_chat_model
 from support_ops.agents.rendering import (
     INTERNAL_ERROR_MESSAGE,
     action_input,
@@ -524,11 +526,13 @@ def build_customer_operation_orchestrator(
     services: ToolServices,
     *,
     clock: Clock,
+    chat_model: ChatModel,
 ) -> CustomerOperationOrchestrator:
     """Production wiring. ``registry`` stays a parameter so the Phase 7 harness can inject
-    its evaluation registry."""
+    its evaluation registry. The caller owns ``chat_model``'s provider client and must
+    close it; this function never creates one."""
     runtime = OpenAIAgentsRuntime(
-        model=build_chat_model(settings),
+        model=chat_model,
         registry=registry,
         model_telemetry=ModelTelemetry(model_name=settings.agent_model or ""),
     )
@@ -540,3 +544,19 @@ def build_customer_operation_orchestrator(
         limits=OrchestrationLimits(),
         agent_model=settings.agent_model or "",
     )
+
+
+@asynccontextmanager
+async def open_customer_operation_orchestrator(
+    settings: Settings,
+    registry: ToolRegistry,
+    services: ToolServices,
+    *,
+    clock: Clock,
+) -> AsyncIterator[CustomerOperationOrchestrator]:
+    """An orchestrator that owns its Gemini client for the scope of the ``async with``;
+    the client is closed before the scope, and so the owning event loop, exits."""
+    async with open_chat_model(settings) as chat_model:
+        yield build_customer_operation_orchestrator(
+            settings, registry, services, clock=clock, chat_model=chat_model
+        )

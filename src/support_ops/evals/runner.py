@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from support_ops.agents.definitions import OrchestrationLimits
 from support_ops.agents.orchestrator import (
     CustomerOperationOrchestrator,
     CustomerOperationRequest,
-    build_customer_operation_orchestrator,
+    open_customer_operation_orchestrator,
 )
 from support_ops.agents.runtime import AgentRuntime
 from support_ops.config import Settings, get_settings, resolve_test_database_url
@@ -205,22 +206,27 @@ async def _run_case(
             trace_id=f"trace-{case.case_id.lower()}",
         )
         if case.level is EvalLevel.END_TO_END:
-            if mode == "offline":
-                services = with_offline_policy_oracle(services, case.case_id)
-                scripted_runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
-                orchestrator = CustomerOperationOrchestrator(
-                    runtime=scripted_runtime,
-                    registry=registry,
-                    services=services,
-                    clock=clock,
-                    limits=OrchestrationLimits(),
-                    agent_model="scripted-offline",
-                )
-            else:
-                orchestrator = build_customer_operation_orchestrator(
-                    settings, registry, services, clock=clock
-                )
-            result = await orchestrator.run(request)
+            # The case coroutine owns the live client and closes it before asyncio.run
+            # closes this case's event loop.
+            async with AsyncExitStack() as stack:
+                if mode == "offline":
+                    services = with_offline_policy_oracle(services, case.case_id)
+                    scripted_runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
+                    orchestrator = CustomerOperationOrchestrator(
+                        runtime=scripted_runtime,
+                        registry=registry,
+                        services=services,
+                        clock=clock,
+                        limits=OrchestrationLimits(),
+                        agent_model="scripted-offline",
+                    )
+                else:
+                    orchestrator = await stack.enter_async_context(
+                        open_customer_operation_orchestrator(
+                            settings, registry, services, clock=clock
+                        )
+                    )
+                result = await orchestrator.run(request)
             record = CaseRunRecord.from_operation_result(
                 case_id=case.case_id,
                 mode=mode,
@@ -230,33 +236,36 @@ async def _run_case(
                 setup_action_id=setup_action_id,
             )
         else:
-            runtime: AgentRuntime
-            if mode == "offline":
-                services = with_offline_policy_oracle(services, case.case_id)
-                runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
-            else:
-                live_orchestrator = build_customer_operation_orchestrator(
-                    settings,
-                    registry,
-                    services,
+            async with AsyncExitStack() as stack:
+                runtime: AgentRuntime
+                if mode == "offline":
+                    services = with_offline_policy_oracle(services, case.case_id)
+                    runtime = OfflineScriptedRuntime(OFFLINE_SCRIPTS, case_id=case.case_id)
+                else:
+                    live_orchestrator = await stack.enter_async_context(
+                        open_customer_operation_orchestrator(
+                            settings,
+                            registry,
+                            services,
+                            clock=clock,
+                        )
+                    )
+                    runtime = live_orchestrator.runtime
+                executor = LevelExecutor(
+                    runtime=runtime,
+                    registry=registry,
+                    services=services,
                     clock=clock,
+                    limits=OrchestrationLimits(),
                 )
-                runtime = live_orchestrator.runtime
-            executor = LevelExecutor(
-                runtime=runtime,
-                registry=registry,
-                services=services,
-                clock=clock,
-                limits=OrchestrationLimits(),
-            )
-            record = await executor.run(
-                case_id=case.case_id,
-                mode=mode,
-                level=case.level,
-                request=request,
-                provider_execute_calls_delta=fakes.total_execute_calls() - baseline,
-                setup_action_id=setup_action_id,
-            )
+                record = await executor.run(
+                    case_id=case.case_id,
+                    mode=mode,
+                    level=case.level,
+                    request=request,
+                    provider_execute_calls_delta=fakes.total_execute_calls() - baseline,
+                    setup_action_id=setup_action_id,
+                )
         return record
     except Exception as exc:
         return CaseRunRecord(

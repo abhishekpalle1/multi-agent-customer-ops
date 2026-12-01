@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Windows task runner for multi-agent-customer-ops (no GNU Make required).
+    Windows task runner for multi-agent-customer-support (no GNU Make required).
 
 .EXAMPLE
     .\tasks.ps1 check

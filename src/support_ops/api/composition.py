@@ -8,7 +8,9 @@ authenticator. What is never shared: ``OperationRunScope``, tool contexts, recor
 sequence counters, run guards, case/action bindings, and ``AuthContext``; each request gets
 its own.
 
-Composition never makes network calls. If configuration is incomplete (no ``DATABASE_URL``,
+Composition never makes network calls. The one Gemini client it creates is owned by the
+returned ``ApiRuntime`` and closed by the app lifespan on shutdown. If configuration is
+incomplete (no ``DATABASE_URL``,
 ``AGENT_MODEL``, ``EMBEDDING_MODEL`` or ``GEMINI_API_KEY``) the API still starts: liveness
 stays up, readiness reports ``not_ready``, and operation endpoints return a closed 503.
 Migrations and seeding are never run here.
@@ -16,15 +18,19 @@ Migrations and seeding are never run here.
 
 import logging
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import AbstractContextManager, AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 
 from fastapi import Request
 
 from support_ops.agents.contracts import CustomerOperationResult
-from support_ops.agents.model_provider import build_policy_embedding_provider
+from support_ops.agents.model_provider import (
+    build_chat_model,
+    build_gemini_client,
+    build_policy_embedding_provider,
+)
 from support_ops.agents.orchestrator import (
     CustomerOperationRequest,
     build_customer_operation_orchestrator,
@@ -103,6 +109,9 @@ class OperationGate:
                 self._active -= 1
 
 
+Closer = Callable[[], Awaitable[None]]
+
+
 @dataclass(frozen=True, slots=True)
 class ApiRuntime:
     authenticator: DemoTokenAuthenticator | None
@@ -110,10 +119,19 @@ class ApiRuntime:
     cases: CaseReader | None
     gate: OperationGate = field(default_factory=lambda: OperationGate(4))
     operation_timeout_seconds: float = 300.0
+    # Async resources this runtime owns (e.g. the Gemini client); the app lifespan awaits
+    # ``aclose`` once on shutdown, on the loop that used them.
+    closers: tuple[Closer, ...] = field(default=(), repr=False)
 
     @property
     def ready(self) -> bool:
         return self.operations is not None and self.cases is not None
+
+    async def aclose(self) -> None:
+        """Close every owned resource, last registered first; all run even if one raises."""
+        async with AsyncExitStack() as stack:
+            for close in self.closers:
+                stack.push_async_callback(close)
 
 
 RuntimeFactory = Callable[[], AbstractContextManager[ApiRuntime]]
@@ -140,17 +158,21 @@ def production_runtime() -> Iterator[ApiRuntime]:
 
 def build_production_runtime(settings: Settings) -> ApiRuntime:
     authenticator = _authenticator(settings)
+    closers: list[Closer] = []
     try:
-        operations, cases = _compose(settings)
+        operations, cases = _compose(settings, closers)
     except Exception as exc:
         logger.error("Customer-operation runtime unavailable: %s", safe_error_type(exc))
         operations, cases = None, None
+    # Registered even when composition failed part-way, so nothing created is left to the
+    # garbage collector.
     return ApiRuntime(
         authenticator=authenticator,
         operations=operations,
         cases=cases,
         gate=OperationGate(settings.api_max_concurrent_operations),
         operation_timeout_seconds=settings.api_operation_timeout_seconds,
+        closers=tuple(closers),
     )
 
 
@@ -173,7 +195,7 @@ def _authenticator(settings: Settings) -> DemoTokenAuthenticator | None:
         return None
 
 
-def _compose(settings: Settings) -> tuple[OperationRunner, CaseReader]:
+def _compose(settings: Settings, closers: list[Closer]) -> tuple[OperationRunner, CaseReader]:
     dimension = SELECTED_EMBEDDING_DIMENSION
     if dimension is None:
         raise CompositionError("No policy embedding dimension is selected.")
@@ -182,7 +204,13 @@ def _compose(settings: Settings) -> tuple[OperationRunner, CaseReader]:
     # Validate everything that can fail before the engine is created; nothing connects here.
     clock = build_clock(settings)
     settings.sqlalchemy_database_url()
-    embedding_provider = build_policy_embedding_provider(settings, dimension=dimension)
+    # One Gemini client serves chat and embeddings for the process; the app lifespan closes
+    # it through ``closers`` on the loop that uses it.
+    client = build_gemini_client(settings)
+    closers.append(client.close)
+    embedding_provider = build_policy_embedding_provider(
+        settings, dimension=dimension, client=client
+    )
     engine = get_engine()
     session_factory = create_session_factory(engine)
     retrieval = PolicyRetrievalService(
@@ -199,7 +227,11 @@ def _compose(settings: Settings) -> tuple[OperationRunner, CaseReader]:
         policy_retrieval=retrieval,
     )
     orchestrator = build_customer_operation_orchestrator(
-        settings, build_tool_registry(), services, clock=clock
+        settings,
+        build_tool_registry(),
+        services,
+        clock=clock,
+        chat_model=build_chat_model(settings, client=client),
     )
     return orchestrator, CaseQueryService(session_factory)
 
