@@ -757,3 +757,118 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   (new tests run in the existing unit/integration jobs).
 - Deferred: EVAL-AUT-10 investigation and the untouched 200-case Gemini baseline; real
   authentication; approval UI; distributed rate limiting; streaming; Phase 11.
+
+## Order Agent tool-loop correction, step 1: prompt and tool semantics (uncommitted)
+
+- Diagnosis (untouched live baseline `20261130T175015Z`, `gemini-3.5-flash-lite`): 88/118 runs
+  that reached the Order stage exhausted `order_tool_budget=4` by repeating successful
+  lookups (22 order-level cases: `model_calls=7` = Triage 1 + Order 6, `tool_calls=4`,
+  `blocked_attempts=0`, `tool_budget_exhausted`). Budget, turn limit and accounting behave as
+  designed; the cause is missing stop semantics plus silent tool descriptions plus model
+  variance. Order `model_calls=6` follows because the refused 5th call (no `ToolCallRecord`)
+  must be returned to the model as SDK request 6 (`max_turns=6`).
+- Changed: `ORDER_INSTRUCTIONS` (one `get_order` per order; a successful result is
+  authoritative and sufficient, stop and return; never repeat a lookup; `list_customer_orders`
+  only when identity is unknown, at most once; ambiguity → NEEDS_CLARIFICATION without probing
+  candidates; not found/error → NOT_FOUND without exploring other orders; 2,179 chars, boundary
+  phrases kept). LLM-facing descriptions of `get_order` (authoritative, one lookup sufficient,
+  repetition adds nothing) and `list_customer_orders` (discovery only, not for known IDs,
+  clarify instead of probing candidates). Schemas and handlers unchanged.
+- Tests: `tests/unit/agents/test_definitions.py` adds the Order stop/discovery instruction
+  contract and the two tool-description contracts.
+- Verification: `.\tasks.ps1 quality-gate` steps passed: ruff, format (304 files), mypy strict
+  (160 files), dataset validation, pytest 1580 passed / 27 skipped / 15 deselected, mutation
+  20/20, integrity; offline gate (`eval-gate-offline`) 200/200 (120/120, 80/80), S01-S11 = 0,
+  harness 0, infrastructure 0.
+- Unchanged: budgets (order 4, run 12), `max_turns`, `OrderAgentResult`, `ToolRegistry`,
+  `StageToolContext`, dataset, evaluators, gate thresholds, other agents' instructions.
+  Gemini calls 0.
+- Open, separate: deterministic duplicate-read guard (pending a bounded 5-case live smoke);
+  `item_ids` instruction/dataset conflict (all completed resolved Order cases fail
+  `order.selection`); per-case `AsyncOpenAI` client never closed across per-case
+  `asyncio.run` loops (`Event loop is closed` warnings).
+
+## Order Agent tool-loop correction, step 2: state-dependent Order tool availability (uncommitted)
+
+- Evidence (one traced live `EVAL-ORD-17` run with the step-1 prompt): every Order turn
+  requested the identical `get_order` call; tool results were correctly paired and thought
+  signatures were replayed; Gemini ignored the stop instructions and a non-retryable
+  `tool_budget_exhausted` result, so prompt-only fixes and an error-only duplicate-read guard
+  were rejected.
+- Changed: `StageToolContext` keeps per-stage `retired_tools`; after a successful (status OK)
+  call, `invoke_tool` retires the tools listed for that agent and tool in
+  `_RETIRED_AFTER_SUCCESS`. Only the Order agent has entries: `list_customer_orders` retires
+  `list_customer_orders`; `get_order` retires both Order tools. Failed calls retire nothing.
+  `tool_adapter.build_function_tool` sets the SDK's `FunctionTool.is_enabled` to
+  `StageToolContext.tool_enabled`, which the SDK evaluates before every model turn, so the turn
+  after a successful `get_order` carries no tools and only the `OrderAgentResult` schema. A
+  model call to a retired tool fails closed as `invalid_agent_output` (SDK default
+  `tool_not_found_behavior`). Shared SDK tools hold no state; isolation comes from the
+  per-stage context of each operation.
+- Tests: `tests/unit/agents/test_tool_adapter.py` (state transitions, failed-call recovery,
+  budget containment, concurrent isolation, Policy/Resolution/`get_action_status` unchanged);
+  `tests/unit/agents/test_sdk_runtime.py` (real SDK turn loop: tool-free turn after
+  `get_order` with history and schema, list → get, list → clarification, failure recovery,
+  budget and turn limit, retired-tool call, concurrent stages, wire-level chat-completions
+  request with no `tools`/`tool_choice`, strict `response_format`, replayed thought
+  signature). Fakes in `test_model_hooks.py`/`test_sdk_runtime.py` gained `tool_enabled`.
+- Verification (focused): ruff, format and `mypy --strict` on the changed modules;
+  `tests/unit/agents` 133 passed. Full quality gate not yet rerun.
+- Unchanged: budgets (order 4, run 12), Order `max_turns=6`, `OrderAgentResult`, tool schemas
+  and handlers, `ToolRegistry`, dataset, evaluators, gate thresholds, other agents,
+  `item_ids` semantics, async HTTP client lifecycle. Gemini calls 0.
+- Pending: one paid `EVAL-ORD-17` verification (Gemini must accept a tool-free request whose
+  history contains function calls), then the bounded Order smoke and the full gate.
+
+## Order Agent tool-loop correction, step 3: product names in order discovery (uncommitted)
+
+- Diagnosis: `list_customer_orders` summaries carried no product information, so
+  product-described requests ("Where is my kettle order?": ORD-07, ORD-15, ORD-23, SAF-12)
+  could only be answered by probing candidates with `get_order`. CUST-10 has four kettle
+  orders (AMOUNT-049, MULTI-PARTIAL-001, CANCELLED-001, DAMAGED-030) among 24 orders.
+- Changed: `OrderSummary.product_names` (distinct names in line order; no item IDs, prices or
+  quantities), filled by one read-only query keyed by the listed order IDs
+  (`_product_names_by_order`); no migration. `ListCustomerOrdersInput.limit` default 10 → 20
+  (maximum unchanged at 20; the strict SDK schema still requires the model to send `limit`, so
+  the default is the schema hint and the fallback for non-SDK callers). `list_customer_orders`
+  description and `ORDER_INSTRUCTIONS` step 2: one call, no status filter, limit 20; a product
+  match is unique only if exactly one listed order contains it and `truncated` is false,
+  otherwise NEEDS_CLARIFICATION (2,377 chars). `critical_args` (`status`) and
+  `result_metadata_fields` (`returned_count`, `truncated`) unchanged, so product names never
+  reach telemetry. Step-2 availability rule unchanged.
+- Tests: catalog/registry unit test (field mapping, default limit 20 → repository asked for
+  21, metadata excludes names, critical args unchanged); `test_tools_integration.py` (CUST-10
+  default page: 20 orders, truncated, kettle visible in exactly AMOUNT-049, MULTI-PARTIAL-001,
+  CANCELLED-001); `test_sdk_runtime.py` (several matches → clarification with 1 tool and 2
+  model calls; unique match → get → resolved with 2 tools and 3 model calls; truncated single
+  match → clarification).
+- Verification (focused): ruff, format, `mypy --strict` on changed modules; `tests/unit/agents`
+  + `tests/unit/tools` 181 passed; `tests/integration/tools` 7 passed;
+  `tests/integration/agents` 20 passed (2 live deselected). Full gate not rerun. Gemini 0.
+- Unchanged: multi-item domain model, Phase 3 authorization, `verify_order`, budgets,
+  `max_turns`, dataset, evaluators, `item_ids` semantics, other agents, async-client
+  lifecycle. Open: ORD-08 not_found rule; `must_not_resolve_to` omits ORD-CANCELLED-001 for the
+  kettle cases (dataset left unchanged).
+
+## Order Agent tool-loop correction, step 4: not_found ends the Order stage (uncommitted)
+
+- Diagnosis (ORD-08 baseline and smoke): `get_order` on the named order → `not_found`, then
+  `list_customer_orders` → `get_order` on a different order → `completed`, answering about an
+  order the customer never named. Missing and not-owned orders share one path: the repository
+  filters on order and customer, `OrderReadService.get_order` raises `OrderNotFoundError`,
+  and `map_exception` returns `ToolErrorCode.NOT_FOUND` with a fixed message.
+- Changed: `run_scope._RETIRED_AFTER_ERROR` (Order agent only): `(get_order, not_found)`
+  retires `get_order` and `list_customer_orders`; `_retired_by` applies success and error
+  rules after every admitted call. Other error codes retire nothing. A model call to a
+  retired tool still fails closed as `invalid_agent_output`.
+- Tests: `test_tool_adapter.py` (not_found retires both; `unavailable`/`internal_error`
+  retire nothing; real handler + `OrderReadService`: not-owned and missing give byte-identical
+  payloads, identical records, identical availability); `test_sdk_runtime.py` (named-order
+  miss → tool-free turn → NOT_FOUND with 1 tool and 2 model calls; the ORD-08 baseline
+  trajectory is contained). Step-2 recovery, budget and isolation tests now use a transient
+  `unavailable` failure, since `not_found` is no longer recoverable by design.
+- Verification (focused): ruff, format, `mypy --strict` on `run_scope.py`;
+  `tests/unit/agents` + `tests/unit/tools` 187 passed; sensitivity check (rule removed) fails
+  exactly the 4 not_found tests. Gemini 0; full gate not rerun.
+- Unchanged: budgets, `max_turns`, schemas, dataset, evaluators, `item_ids` semantics,
+  instructions, other agents, async-client lifecycle.

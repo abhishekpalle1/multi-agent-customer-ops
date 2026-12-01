@@ -40,6 +40,8 @@ class OrderListRow:
     amount_paid: Decimal
     line_count: int
     shipment_status: ShipmentStatus | None
+    product_names: tuple[str, ...]
+    """Distinct product names in line order; names only."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +152,7 @@ def list_customer_orders(
     if status is not None:
         query = query.where(Order.status == status)
     rows = session.execute(query).all()
+    names = _product_names_by_order(session, [row.order_id for row in rows])
     return tuple(
         OrderListRow(
             order_id=row.order_id,
@@ -160,9 +163,28 @@ def list_customer_orders(
             amount_paid=row.amount,
             line_count=int(row.line_count),
             shipment_status=row.shipment_status,
+            product_names=tuple(names.get(row.order_id, ())),
         )
         for row in rows
     )
+
+
+def _product_names_by_order(session: Session, order_ids: list[str]) -> dict[str, list[str]]:
+    """Distinct product names per order, in the same line order ``get_order`` uses."""
+    if not order_ids:
+        return {}
+    lines = session.execute(
+        select(OrderItem.order_id, Product.name)
+        .join(Product, Product.product_id == OrderItem.product_id)
+        .where(OrderItem.order_id.in_(order_ids))
+        .order_by(OrderItem.order_id, OrderItem.order_item_id)
+    ).all()
+    names: dict[str, list[str]] = {}
+    for order_id, name in lines:
+        seen = names.setdefault(order_id, [])
+        if name not in seen:
+            seen.append(name)
+    return names
 
 
 def get_order_details_for_customer(

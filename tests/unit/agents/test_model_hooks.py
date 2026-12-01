@@ -30,6 +30,9 @@ class _OrderCtx:
     agent = AgentName.ORDER_AGENT
     abort_code = None
 
+    def tool_enabled(self, _tool_name: str) -> bool:
+        return True
+
     async def invoke_tool(self, *_args: object, **_kwargs: object) -> str:
         return '{"status":"ok","output":{}}'
 

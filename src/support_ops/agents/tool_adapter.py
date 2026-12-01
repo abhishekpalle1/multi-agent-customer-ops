@@ -2,12 +2,14 @@
 
 Bridges SDK ``FunctionTool`` calls to the Phase 5 ``ToolRegistry`` through the stage's tool
 context, binding each tool to its trusted agent identity and reusing the registry's strict
-input schemas. SDK tools never call deterministic services directly.
+input schemas. Whether a tool is offered on a turn is asked of the stage's tool context.
+SDK tools never call deterministic services directly.
 """
 
 import json
 from typing import Any
 
+from agents import AgentBase, RunContextWrapper
 from agents.strict_schema import ensure_strict_json_schema
 from agents.tool import FunctionTool
 from agents.tool_context import ToolContext
@@ -60,12 +62,17 @@ def build_function_tool(registry: ToolRegistry, agent: AgentName, tool_name: str
             )
         )
 
+    def _enabled(ctx: RunContextWrapper[Any], _agent: AgentBase[Any]) -> bool:
+        # Evaluated by the SDK before every model turn, against the stage's own context.
+        return bool(ctx.context.tool_enabled(tool_name))
+
     return FunctionTool(
         name=tool_name,
         description=spec.description,
         params_json_schema=ensure_strict_json_schema(spec.input_model.model_json_schema()),
         on_invoke_tool=_invoke,
         strict_json_schema=True,
+        is_enabled=_enabled,
     )
 
 
