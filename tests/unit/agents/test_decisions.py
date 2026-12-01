@@ -39,6 +39,22 @@ def test_plan_route_table() -> None:
     assert reason.value == "customer_requested_human"
 
 
+@pytest.mark.parametrize(
+    ("needs_policy", "expected"),
+    [(False, "order_info"), (True, "order_policy_info")],
+)
+def test_order_status_routes_like_former_tracking_intent(needs_policy: bool, expected: str) -> None:
+    decision = RoutingDecision(
+        intent=CustomerIntent.ORDER_STATUS,
+        needs_order=True,
+        needs_policy=needs_policy,
+        needs_resolution=False,
+        direct_escalation=False,
+    )
+
+    assert plan_route(decision) == (expected, None)
+
+
 def test_merge_verify_and_outcome_mapping() -> None:
     merged, code = merge_parallel(RunErrorCode.INTERNAL, None, None)
     assert merged is RunOutcome.INTERNAL_ERROR

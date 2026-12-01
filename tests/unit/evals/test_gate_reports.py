@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -516,7 +517,7 @@ def test_full_dataset_baseline_is_compatible_with_release_suite_candidate() -> N
     ("field", "value"),
     [
         ("dataset_sha256", "f" * 64),
-        ("dataset_version", "customer-operations-v2"),
+        ("dataset_version", "customer-operations-v1"),
         ("ruleset_version", "synthetic-p2"),
         ("mode", "offline"),
         ("report_schema_version", 1),
@@ -532,6 +533,41 @@ def test_incompatible_baseline_is_detected(field: str, value: object) -> None:
 
     assert not result.compatible
     assert any(item.startswith(field) for item in result.incompatibilities)
+
+
+def test_historical_v1_report_with_tracking_labels_stays_readable() -> None:
+    raw = _live().model_dump(mode="json")
+    raw.update(
+        dataset_version="customer-operations-v1",
+        dataset_sha256="41667b090b5723d11a0ac0882b6cb514b6f37568dff0902d6b8bdad61ea63016",
+    )
+    raw["cases"][0]["summary"]["intent"] = "tracking"
+    raw["cases"][0]["evaluators"] = [
+        {
+            "evaluator": "routing",
+            "status": "failed",
+            "checks": [
+                {
+                    "code": "routing.intent",
+                    "passed": False,
+                    "expected": "tracking",
+                    "actual": "order_status",
+                }
+            ],
+        }
+    ]
+
+    historical = EvaluationRunResult.model_validate_json(json.dumps(raw))
+    result = compare_snapshots(
+        snapshot_from_report(historical, _policy()),
+        snapshot_from_report(_live(), _policy()),
+        infrastructure_codes=INFRA,
+    )
+
+    assert historical.cases[0].summary.intent == "tracking"
+    assert historical.cases[0].evaluators[0].checks[0].expected == "tracking"
+    assert not result.compatible
+    assert any(item.startswith("dataset_version") for item in result.incompatibilities)
 
 
 def test_incompatible_baseline_fails_live_gate() -> None:

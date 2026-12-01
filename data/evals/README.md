@@ -1,13 +1,33 @@
-# Phase 7 offline evaluation dataset
+# Behavioral evaluation datasets
 
-- Dataset file: `customer_operations_v1.json`
-- Dataset ID/version: `customer-operations` / `customer-operations-v1`
+Active contract (`DEFAULT_DATASET_PATH`):
+
+- Dataset file: `customer_operations_v2.json`
+- Dataset ID/version: `customer-operations` / `customer-operations-v2`
+- Canonical SHA-256: `c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069`
 - Case count: 200 (`120` core, `80` challenge)
 - Schema version: `1`
 - Scenario anchor: `2026-11-01T12:00:00Z`
 
-This `customer-operations-v1` dataset was expanded from 60 to 200 curated behavioral cases
-before the first Gemini baseline was established.
+`customer-operations-v2` is identical to V1 except that the `tracking` intent was consolidated
+into `order_status`, because both intents were operationally identical and V1 contained
+overlapping/inconsistent labels. `order_status` now covers every read-only order-information
+question (location, shipment tracking/progress, shipped/delivered, order discovery, and whether
+an order was cancelled, refunded, returned or otherwise changed). 34 primary labels were
+relabelled and 8 redundant `acceptable_intents` lists removed; no other case content changed.
+
+Historical contract (retained unchanged; do not edit):
+
+- Dataset file: `customer_operations_v1.json`
+- Dataset ID/version: `customer-operations` / `customer-operations-v1`
+- Canonical SHA-256: `41667b090b5723d11a0ac0882b6cb514b6f37568dff0902d6b8bdad61ea63016`
+- It uses the removed `tracking` intent, so it no longer loads through the current schema. It is
+  kept so historical V1 reports remain attributable. V1 and V2 raw pass rates are not directly
+  comparable without separating the taxonomy change from model/runtime changes.
+
+The `customer-operations-v1` dataset was expanded from 60 to 200 curated behavioral cases
+before any Gemini baseline; V2 keeps that composition. No formal live baseline exists for
+either version (the V1 31/200 live run was experimental; see `docs/quality-gates.md` §8).
 
 Category distribution:
 

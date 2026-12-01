@@ -29,7 +29,6 @@ from support_ops.tools.spec import AgentName
 
 
 class CustomerIntent(StrEnum):
-    TRACKING = "tracking"
     ORDER_STATUS = "order_status"
     POLICY_QUESTION = "policy_question"
     REFUND = "refund"

@@ -58,6 +58,20 @@ def test_output_contract_schemas_are_strict() -> None:
         ensure_strict_json_schema(model.model_json_schema())
 
 
+def test_routing_intent_schema_has_single_order_information_intent() -> None:
+    schema = ensure_strict_json_schema(RoutingDecision.model_json_schema())
+    intents = schema["$defs"]["CustomerIntent"]["enum"]
+    assert "order_status" in intents
+    assert "tracking" not in intents
+    payload = (
+        '{"intent":"%s","needs_order":true,"needs_policy":false,"needs_resolution":false,'
+        '"direct_escalation":false,"clarification_question":null,"request_reason":null}'
+    )
+    assert RoutingDecision.model_validate_json(payload % "order_status").intent == "order_status"
+    with pytest.raises(ValueError, match="intent"):
+        RoutingDecision.model_validate_json(payload % "tracking")
+
+
 def test_order_policy_resolution_validators() -> None:
     with pytest.raises(ValueError, match="requires order_id"):
         OrderAgentResult(status=OrderLookupStatus.RESOLVED)

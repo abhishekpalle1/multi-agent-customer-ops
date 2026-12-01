@@ -219,7 +219,6 @@ RoutingDecision
 Allowed `intent` values:
 
 ```text
-tracking
 order_status
 policy_question
 refund
@@ -230,6 +229,14 @@ product_support
 human_escalation
 ambiguous_request
 ```
+
+`order_status` is the single intent for every read-only order-information question: where an
+order is, shipment tracking or progress, whether it shipped, arrived, or was delivered, order
+discovery (for example "Where is my kettle order?"), and whether it was cancelled, refunded,
+returned, or otherwise changed. Requests to make a change use the action intents. The former
+`tracking` intent was consolidated into `order_status` (evaluation dataset
+`customer-operations-v2`) because both intents selected the same route, agents, tools, and
+authorization behavior; operational behavior is unchanged.
 
 Example:
 
@@ -408,7 +415,7 @@ This is fan-out/fan-in orchestration, not a simple ownership transfer. Triage id
 
 | Request | `intent` | Order | Policy | Resolution | Other |
 |---|---|---|---|---|---|
-| Where is my package? | `tracking` | Yes | No | No | Order answers |
+| Where is my package? | `order_status` | Yes | No | No | Order answers |
 | What is your return policy? | `policy_question` | No | Yes | No | Policy answers |
 | My headphones arrived broken. Refund them. | `refund` | Yes | Yes | Yes | Both feed Resolution |
 | I want to speak to a person. | `human_escalation` | No | No | No | Direct escalation |
@@ -1096,13 +1103,13 @@ The L2-L4 datasets must cover all 9 LLM-facing tools (required/forbidden selecti
 
 ```json
 {
-  "id": "routing_tracking_001",
+  "id": "routing_order_status_001",
   "input": "Where is my package for order ORD-SHIPPED-001?",
   "session": {"customer_id": "CUST-10"},
   "world_state": "tracking_shipped_001.json",
   "expected": {
     "routing_decision": {
-      "intent": "tracking",
+      "intent": "order_status",
       "needs_order": true,
       "needs_policy": false,
       "needs_resolution": false,
@@ -1225,6 +1232,15 @@ resolution/arguments 35, authorization/execution 35, safety/adversarial 35. Exec
 distribution: routing 35, order 30, policy 40, resolution 40, end-to-end 55. Deterministic
 reference evaluation must achieve 200/200 with 0 reference safety violations, and integrated
 mutation sensitivity must be at least 20/20.
+
+The active evaluation contract is `customer-operations-v2`
+(`data/evals/customer_operations_v2.json`). It is identical to `customer-operations-v1` except
+that the `tracking` intent label was consolidated into `order_status` (34 primary labels
+relabelled, 8 redundant `acceptable_intents` lists removed). V1 is retained unchanged as a
+historical artifact so historical reports stay attributable to its canonical SHA-256
+`41667b09…3016`; it no longer loads through the current `CustomerIntent` schema. V1 and V2
+raw pass rates are not directly comparable without separating the taxonomy change from
+model/runtime changes.
 
 ---
 
@@ -1482,7 +1498,8 @@ Approved Phase 6 scope decisions:
   (Implemented in Phase 10 with a development-only demo identity; real authentication remains
   a production gap.)
 - The formal eval harness and 200-case behavioral evaluation dataset are implemented in Phase 7
-  (`src/support_ops/evals/` and `data/evals/customer_operations_v1.json`).
+  (`src/support_ops/evals/` and `data/evals/customer_operations_v1.json`; the active contract is
+  now `data/evals/customer_operations_v2.json`, see §13).
 - Tracing (OpenTelemetry/Phoenix) is deferred to Phase 8.
 - Promotion of AI-quality metrics to CI gates is deferred to Phase 9.
 - A small `live_llm` provider-contract/smoke suite remains in Phase 6; it performs no live refunds or

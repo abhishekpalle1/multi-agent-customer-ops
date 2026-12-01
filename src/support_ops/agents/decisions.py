@@ -29,7 +29,7 @@ _ACTION_INTENTS = frozenset(
         CustomerIntent.CANCELLATION,
     }
 )
-_ORDER_INTENTS = frozenset({CustomerIntent.TRACKING, CustomerIntent.ORDER_STATUS})
+_ORDER_INTENTS = frozenset({CustomerIntent.ORDER_STATUS})
 
 
 def plan_route(decision: RoutingDecision) -> tuple[RouteKind, EscalationReasonCode | None]:
