@@ -1,4 +1,4 @@
-# Repository instructions: multi-agent-customer-ops
+# Repository instructions: multi-agent-customer-support
 
 Source of truth: `docs/architecture.md`. Progress log: `docs/progress.md`.
 Read both before any task. If a request conflicts with architecture.md, stop and ask.
@@ -10,7 +10,7 @@ Read both before any task. If a request conflicts with architecture.md, stop and
 - MUTATE tools accept only an authorized `action_id`; never amount/customer/order.
 - Only `ActionAuthorizationService` authorizes; only `ActionExecutionService` executes.
 - Provider clients (AsyncOpenAI, OpenAIChatCompletionsModel) are created only in
-  `src/support_ops/agents/openai_sdk_runtime.py`. Use Gemini via its OpenAI-compatible
+  `src/support_ops/agents/model_provider.py`. Use Gemini via its OpenAI-compatible
   endpoint. Do not hard-code `gpt-*` models.
 - Do not add LiteLLM unless a later compatibility gap justifies it.
 - Never commit secrets; read them from environment variables.
@@ -19,7 +19,7 @@ Read both before any task. If a request conflicts with architecture.md, stop and
 - No Docker locally. Do not create docker-compose.yml or use testcontainers.
 - Local dev DB: hosted Supabase PostgreSQL + pgvector via DATABASE_URL
   (session pooler, sslmode=require). Tests use TEST_DATABASE_URL (separate project).
-- CI uses a `pgvector/pgvector:pg16` service container.
+- CI uses a `pgvector/pgvector:pg17` service container.
 
 ## Engineering conventions
 - Python 3.12, uv, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, PostgreSQL + pgvector.

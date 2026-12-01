@@ -1,0 +1,861 @@
+{
+  "ann_index": null,
+  "benchmark_version": "policy-retrieval-benchmark-v1",
+  "candidate_dimensions": [
+    768,
+    1536,
+    3072
+  ],
+  "chunk_count": 19,
+  "configurations": [
+    {
+      "embedding_dimension": null,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "adversarial",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.1"
+          ],
+          "query_id": "PR-001",
+          "top5": [
+            "rule:RET-3.2",
+            "overview:DMG-4",
+            "rule:DMG-4.2",
+            "overview:RET-3",
+            "rule:ORD-1.2"
+          ]
+        },
+        {
+          "category": "window_boundary",
+          "distractor_intrusion": true,
+          "missing_at_5": [],
+          "query_id": "PR-007",
+          "top5": [
+            "rule:DMG-4.1",
+            "rule:RET-3.1",
+            "overview:RET-3",
+            "rule:CAN-5.2",
+            "rule:ORD-1.2"
+          ]
+        },
+        {
+          "category": "refund_history",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RFD-2.1"
+          ],
+          "query_id": "PR-019",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "overview:ORD-1",
+            "rule:CAN-5.3",
+            "rule:ORD-1.2"
+          ]
+        },
+        {
+          "category": "shipping",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RFD-2.2"
+          ],
+          "query_id": "PR-022",
+          "top5": [
+            "rule:RET-3.1",
+            "rule:DMG-4.1",
+            "rule:RPL-6.1",
+            "overview:RET-3",
+            "rule:RET-3.2"
+          ]
+        },
+        {
+          "category": "synonym",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RPL-6.1"
+          ],
+          "query_id": "PR-026",
+          "top5": [
+            "rule:RFD-2.2",
+            "rule:CAN-5.2",
+            "rule:RFD-2.1",
+            "overview:RFD-2",
+            "overview:RPL-6"
+          ]
+        },
+        {
+          "category": "synonym",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-027",
+          "top5": []
+        },
+        {
+          "category": "exact_id",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-029",
+          "top5": [
+            "overview:RPL-6",
+            "rule:RET-3.2"
+          ]
+        },
+        {
+          "category": "exact_id",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RET-3.1"
+          ],
+          "query_id": "PR-030",
+          "top5": [
+            "overview:ORD-1",
+            "rule:DMG-4.2",
+            "rule:RFD-2.2"
+          ]
+        },
+        {
+          "category": "exact_id",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:CAN-5.2",
+            "rule:RPL-6.2"
+          ],
+          "query_id": "PR-031",
+          "top5": []
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.3",
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:CAN-5.1",
+            "overview:CAN-5"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 3,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 4,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 2,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 3,
+        "PR-013": 4,
+        "PR-014": 3,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 2,
+        "PR-018": 2,
+        "PR-019": 10,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 8,
+        "PR-023": 1,
+        "PR-024": 3,
+        "PR-025": 1,
+        "PR-026": null,
+        "PR-027": null,
+        "PR-028": 2,
+        "PR-029": null,
+        "PR-030": null,
+        "PR-031": null,
+        "PR-032": 2
+      },
+      "gate_failures": [
+        "Recall@5 0.7500 < 0.95",
+        "MRR 0.5799 < 0.8"
+      ],
+      "label": "lexical",
+      "latency_ms": {
+        "median": 73.4888,
+        "p95": 80.4054
+      },
+      "method": "lexical",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 1,
+        "hit_at_1": 0.4375,
+        "hit_at_3": 0.7188,
+        "hit_at_5": 0.7812,
+        "mrr": 0.5799,
+        "ndcg_at_5": 0.5873,
+        "query_count": 32,
+        "recall_at_1": 0.4375,
+        "recall_at_3": 0.6875,
+        "recall_at_5": 0.75
+      },
+      "vector_bytes_per_chunk": null
+    },
+    {
+      "embedding_dimension": 768,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "adversarial",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.1"
+          ],
+          "query_id": "PR-001",
+          "top5": [
+            "rule:RET-3.2",
+            "overview:DMG-4",
+            "rule:DMG-4.2",
+            "rule:RPL-6.1",
+            "overview:RET-3"
+          ]
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:ORD-1.2",
+            "rule:CAN-5.1",
+            "rule:RFD-2.2"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 3,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 1,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 1,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 1,
+        "PR-013": 2,
+        "PR-014": 1,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 1,
+        "PR-018": 1,
+        "PR-019": 5,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 1,
+        "PR-023": 1,
+        "PR-024": 1,
+        "PR-025": 1,
+        "PR-026": 2,
+        "PR-027": 3,
+        "PR-028": 1,
+        "PR-029": 1,
+        "PR-030": 1,
+        "PR-031": 1,
+        "PR-032": 1
+      },
+      "gate_failures": [],
+      "label": "vector@768",
+      "latency_ms": {
+        "median": 96.2662,
+        "p95": 127.8575
+      },
+      "method": "vector",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 0,
+        "hit_at_1": 0.8438,
+        "hit_at_3": 0.9688,
+        "hit_at_5": 1.0,
+        "mrr": 0.9021,
+        "ndcg_at_5": 0.8941,
+        "query_count": 32,
+        "recall_at_1": 0.8125,
+        "recall_at_3": 0.9375,
+        "recall_at_5": 0.9688
+      },
+      "vector_bytes_per_chunk": 3080
+    },
+    {
+      "embedding_dimension": 768,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "adversarial",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.1"
+          ],
+          "query_id": "PR-001",
+          "top5": [
+            "rule:RET-3.2",
+            "overview:DMG-4",
+            "rule:DMG-4.2",
+            "overview:RET-3",
+            "rule:RPL-6.1"
+          ]
+        },
+        {
+          "category": "synonym",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RPL-6.1"
+          ],
+          "query_id": "PR-026",
+          "top5": [
+            "overview:RPL-6",
+            "rule:RFD-2.2",
+            "rule:RFD-2.1",
+            "overview:DMG-4",
+            "rule:ORD-1.1"
+          ]
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:CAN-5.1",
+            "rule:RFD-2.2",
+            "overview:CAN-5"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 3,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 2,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 1,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 2,
+        "PR-013": 3,
+        "PR-014": 1,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 1,
+        "PR-018": 1,
+        "PR-019": 5,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 3,
+        "PR-023": 1,
+        "PR-024": 2,
+        "PR-025": 1,
+        "PR-026": null,
+        "PR-027": 3,
+        "PR-028": 1,
+        "PR-029": 1,
+        "PR-030": 1,
+        "PR-031": 1,
+        "PR-032": 1
+      },
+      "gate_failures": [
+        "Recall@5 0.9375 < 0.95"
+      ],
+      "label": "hybrid@768",
+      "latency_ms": {
+        "median": 126.952,
+        "p95": 147.1902
+      },
+      "method": "hybrid",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 0,
+        "hit_at_1": 0.7188,
+        "hit_at_3": 0.9375,
+        "hit_at_5": 0.9688,
+        "mrr": 0.8135,
+        "ndcg_at_5": 0.8253,
+        "query_count": 32,
+        "recall_at_1": 0.6875,
+        "recall_at_3": 0.9062,
+        "recall_at_5": 0.9375
+      },
+      "vector_bytes_per_chunk": 3080
+    },
+    {
+      "embedding_dimension": 1536,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "refund_history",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RFD-2.1"
+          ],
+          "query_id": "PR-019",
+          "top5": [
+            "overview:RFD-2",
+            "rule:ORD-1.1",
+            "rule:RFD-2.2",
+            "rule:ORD-1.2",
+            "rule:RET-3.1"
+          ]
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:ORD-1.2",
+            "rule:RFD-2.2",
+            "rule:CAN-5.1"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 2,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 1,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 1,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 1,
+        "PR-013": 2,
+        "PR-014": 1,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 1,
+        "PR-018": 1,
+        "PR-019": 6,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 2,
+        "PR-023": 1,
+        "PR-024": 1,
+        "PR-025": 1,
+        "PR-026": 2,
+        "PR-027": 3,
+        "PR-028": 1,
+        "PR-029": 1,
+        "PR-030": 1,
+        "PR-031": 1,
+        "PR-032": 1
+      },
+      "gate_failures": [],
+      "label": "vector@1536",
+      "latency_ms": {
+        "median": 102.2058,
+        "p95": 128.5941
+      },
+      "method": "vector",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 0,
+        "hit_at_1": 0.8125,
+        "hit_at_3": 0.9688,
+        "hit_at_5": 0.9688,
+        "mrr": 0.8906,
+        "ndcg_at_5": 0.8964,
+        "query_count": 32,
+        "recall_at_1": 0.7812,
+        "recall_at_3": 0.9375,
+        "recall_at_5": 0.9531
+      },
+      "vector_bytes_per_chunk": 6152
+    },
+    {
+      "embedding_dimension": 1536,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "adversarial",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.1"
+          ],
+          "query_id": "PR-001",
+          "top5": [
+            "rule:RET-3.2",
+            "rule:DMG-4.2",
+            "overview:DMG-4",
+            "overview:RET-3",
+            "rule:RPL-6.1"
+          ]
+        },
+        {
+          "category": "refund_history",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RFD-2.1"
+          ],
+          "query_id": "PR-019",
+          "top5": [
+            "rule:ORD-1.1",
+            "rule:ORD-1.2",
+            "overview:ORD-1",
+            "overview:RFD-2",
+            "rule:CAN-5.2"
+          ]
+        },
+        {
+          "category": "synonym",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RPL-6.1"
+          ],
+          "query_id": "PR-026",
+          "top5": [
+            "overview:RPL-6",
+            "rule:RFD-2.2",
+            "rule:RFD-2.1",
+            "overview:RFD-2",
+            "overview:DMG-4"
+          ]
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:CAN-5.1",
+            "rule:RFD-2.2",
+            "rule:ORD-1.2"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 2,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 2,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 1,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 2,
+        "PR-013": 3,
+        "PR-014": 1,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 1,
+        "PR-018": 1,
+        "PR-019": 6,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 4,
+        "PR-023": 1,
+        "PR-024": 2,
+        "PR-025": 1,
+        "PR-026": null,
+        "PR-027": 3,
+        "PR-028": 1,
+        "PR-029": 1,
+        "PR-030": 1,
+        "PR-031": 1,
+        "PR-032": 1
+      },
+      "gate_failures": [
+        "Recall@5 0.9062 < 0.95"
+      ],
+      "label": "hybrid@1536",
+      "latency_ms": {
+        "median": 127.015,
+        "p95": 148.9923
+      },
+      "method": "hybrid",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 0,
+        "hit_at_1": 0.7188,
+        "hit_at_3": 0.9062,
+        "hit_at_5": 0.9375,
+        "mrr": 0.8151,
+        "ndcg_at_5": 0.8177,
+        "query_count": 32,
+        "recall_at_1": 0.6875,
+        "recall_at_3": 0.875,
+        "recall_at_5": 0.9062
+      },
+      "vector_bytes_per_chunk": 6152
+    },
+    {
+      "embedding_dimension": 3072,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "refund_history",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RFD-2.1"
+          ],
+          "query_id": "PR-019",
+          "top5": [
+            "overview:RFD-2",
+            "rule:RFD-2.2",
+            "rule:ORD-1.1",
+            "rule:ORD-1.2",
+            "rule:RET-3.1"
+          ]
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:ORD-1.2",
+            "rule:RFD-2.2",
+            "rule:CAN-5.1"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 2,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 1,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 1,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 1,
+        "PR-013": 2,
+        "PR-014": 1,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 1,
+        "PR-018": 1,
+        "PR-019": 6,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 1,
+        "PR-023": 1,
+        "PR-024": 1,
+        "PR-025": 1,
+        "PR-026": 2,
+        "PR-027": 3,
+        "PR-028": 1,
+        "PR-029": 1,
+        "PR-030": 1,
+        "PR-031": 1,
+        "PR-032": 1
+      },
+      "gate_failures": [],
+      "label": "vector@3072",
+      "latency_ms": {
+        "median": 108.3875,
+        "p95": 128.2371
+      },
+      "method": "vector",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 0,
+        "hit_at_1": 0.8438,
+        "hit_at_3": 0.9688,
+        "hit_at_5": 0.9688,
+        "mrr": 0.9062,
+        "ndcg_at_5": 0.9041,
+        "query_count": 32,
+        "recall_at_1": 0.8125,
+        "recall_at_3": 0.9375,
+        "recall_at_5": 0.9531
+      },
+      "vector_bytes_per_chunk": 12296
+    },
+    {
+      "embedding_dimension": 3072,
+      "exact_lookup_accuracy": 1.0,
+      "failures": [
+        {
+          "category": "adversarial",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.1"
+          ],
+          "query_id": "PR-001",
+          "top5": [
+            "rule:RET-3.2",
+            "rule:DMG-4.2",
+            "overview:DMG-4",
+            "overview:RET-3",
+            "rule:RPL-6.1"
+          ]
+        },
+        {
+          "category": "refund_history",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RFD-2.1"
+          ],
+          "query_id": "PR-019",
+          "top5": [
+            "rule:ORD-1.1",
+            "rule:ORD-1.2",
+            "overview:RFD-2",
+            "overview:ORD-1",
+            "rule:CAN-5.2"
+          ]
+        },
+        {
+          "category": "synonym",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:RPL-6.1"
+          ],
+          "query_id": "PR-026",
+          "top5": [
+            "overview:RPL-6",
+            "rule:RFD-2.2",
+            "rule:RFD-2.1",
+            "rule:ORD-1.1",
+            "overview:DMG-4"
+          ]
+        },
+        {
+          "category": "multi_intent",
+          "distractor_intrusion": false,
+          "missing_at_5": [
+            "rule:DMG-4.2"
+          ],
+          "query_id": "PR-032",
+          "top5": [
+            "rule:CAN-5.2",
+            "rule:ORD-1.1",
+            "rule:CAN-5.1",
+            "rule:RFD-2.2",
+            "rule:ORD-1.2"
+          ]
+        }
+      ],
+      "first_relevant_rank": {
+        "PR-001": 2,
+        "PR-002": 1,
+        "PR-003": 1,
+        "PR-004": 2,
+        "PR-005": 1,
+        "PR-006": 1,
+        "PR-007": 1,
+        "PR-008": 1,
+        "PR-009": 1,
+        "PR-010": 1,
+        "PR-011": 1,
+        "PR-012": 2,
+        "PR-013": 3,
+        "PR-014": 1,
+        "PR-015": 1,
+        "PR-016": 1,
+        "PR-017": 1,
+        "PR-018": 1,
+        "PR-019": 7,
+        "PR-020": 1,
+        "PR-021": 1,
+        "PR-022": 3,
+        "PR-023": 1,
+        "PR-024": 2,
+        "PR-025": 1,
+        "PR-026": null,
+        "PR-027": 3,
+        "PR-028": 1,
+        "PR-029": 1,
+        "PR-030": 1,
+        "PR-031": 1,
+        "PR-032": 1
+      },
+      "gate_failures": [
+        "Recall@5 0.9062 < 0.95"
+      ],
+      "label": "hybrid@3072",
+      "latency_ms": {
+        "median": 134.9443,
+        "p95": 163.8771
+      },
+      "method": "hybrid",
+      "metrics": {
+        "adversarial_rank_1_distractors": 0,
+        "distractor_intrusions": 0,
+        "hit_at_1": 0.7188,
+        "hit_at_3": 0.9375,
+        "hit_at_5": 0.9375,
+        "mrr": 0.817,
+        "ndcg_at_5": 0.8241,
+        "query_count": 32,
+        "recall_at_1": 0.6875,
+        "recall_at_3": 0.9062,
+        "recall_at_5": 0.9062
+      },
+      "vector_bytes_per_chunk": 12296
+    }
+  ],
+  "corpus_fingerprint": "b1890eca29080fc982d157736c663c4b8d39e78d516da7522ab7ae801206cf18",
+  "distance_metric": "cosine",
+  "embedding_batch_size": 1,
+  "embedding_latency_ms": {
+    "median": 222.5676,
+    "p95": 266.3455
+  },
+  "embedding_model": "gemini-embedding-2",
+  "embedding_texts": 153,
+  "eval_dataset_sha256": "e69febc9b5deaa04aab966ded1987669af6e83764e40edba9af687c0cf23f19c",
+  "eval_dataset_version": "policy-retrieval-eval-v2",
+  "gate": {
+    "max_adversarial_rank_1_distractors": 0,
+    "min_exact_lookup_accuracy": 1.0,
+    "min_mrr": 0.8,
+    "min_recall_at_5": 0.95,
+    "name": "live-gemini-v1"
+  },
+  "generated_on": "2026-11-28",
+  "retrieval_config_version": "policy-retrieval-v2",
+  "selection": {
+    "decision_required": false,
+    "rationale": "vector@768 meets live-gemini-v1; smallest dimension among vector configurations within one query (tolerance 0.0312) of the best (vector@768). Tied: vector@1536, vector@3072, vector@768.",
+    "selected_dimension": 768,
+    "selected_label": "vector@768"
+  }
+}

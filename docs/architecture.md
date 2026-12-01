@@ -2,7 +2,7 @@
 
 ## Master Architecture, Testing, Evaluation, and Delivery Specification
 
-**Repository:** `multi-agent-customer-ops`
+**Repository:** `multi-agent-customer-support` (named `multi-agent-customer-ops` until the final portfolio cleanup; the Python package stays `support_ops`)
 **Project type:** fictional e-commerce customer-operations platform
 **Goal:** demonstrate production-style multi-agent AI engineering, deterministic orchestration, policy RAG, transaction safety, human approval, CI evals, tracing, and online evaluation.
 **Portfolio subtitle:** Policy-grounded multi-agent orchestration for transaction-safe refunds, returns, replacements, cancellations, shipment support, and human escalation.
@@ -19,7 +19,7 @@ Build a system that handles:
 - refunds;
 - replacements;
 - cancellations;
-- product-support questions;
+- product-support questions, limited to what the policy corpus covers (there is no product-manual corpus);
 - human escalation.
 
 Example:
@@ -67,11 +67,11 @@ Agents remain independent reasoning components while deterministic Python owns w
 | Vector search | pgvector |
 | Lexical retrieval | PostgreSQL full-text search |
 | ORM / migrations | SQLAlchemy 2.0 + Alembic |
-| UI | Streamlit first; Next.js optional |
+| UI | Same-origin static page (HTML/CSS/vanilla JS) served by FastAPI; Phase 10 decision replacing "Streamlit first" (Section 22.1) |
 | Tests | pytest, pytest-asyncio, pytest-xdist, hypothesis |
 | Static checks | ruff, mypy |
-| Tracing | Agents SDK tracing + OpenTelemetry/OpenInference |
-| Trace UI | Arize Phoenix |
+| Tracing | Repository-owned OpenTelemetry spans (OpenInference span kinds) over OTLP/HTTP; Agents SDK tracing disabled |
+| Trace UI | Arize Phoenix, local only, run outside the project through `uvx` (Section 17) |
 | CI | GitHub Actions (ephemeral PostgreSQL 17 + pgvector service database) |
 | Local runtime | Standard Python/FastAPI development (`uv run`) connecting to hosted Supabase PostgreSQL; no local containers |
 | Task runner | `tasks.ps1` (Windows) and `Makefile` (Linux/Codespaces/CI) |
@@ -104,13 +104,14 @@ Gemini OpenAI-compatible endpoint
 
 Implementation requirements:
 
-- Use OpenAI Agents SDK for agent definitions, function tools, structured outputs, execution, and tracing.
+- Use OpenAI Agents SDK for agent definitions, function tools, structured outputs, and execution. Agents SDK tracing stays disabled; Phase 8 observes model calls through `RunHooks` and repository-owned OpenTelemetry spans.
 - Use Gemini as the underlying agent model through Google's OpenAI-compatible endpoint.
 - Do not assume OpenAI models or hard-code `gpt-*` identifiers.
 - Construct a custom `AsyncOpenAI` client with `GEMINI_API_KEY` and `GEMINI_OPENAI_BASE_URL`.
 - Wrap the selected Gemini model with `OpenAIChatCompletionsModel` or a small custom `ModelProvider` used by `Runner.run(..., run_config=...)`.
 - Do not add LiteLLM unless a later compatibility gap justifies it.
-- Centralize `AsyncOpenAI`, `OpenAIChatCompletionsModel`, and model-provider construction in `openai_sdk_runtime.py`; individual agent modules must not create provider clients directly.
+- Centralize `AsyncOpenAI`, `OpenAIChatCompletionsModel`, and model-provider construction in `model_provider.py`; individual agent modules must not create provider clients directly.
+- The component that creates an async provider client owns its lifecycle: it closes the client with an awaited `client.close()` on the event loop that used it, exactly once, never through garbage collection or `__del__`. An evaluation case coroutine owns its client through `open_customer_operation_orchestrator` (an async context manager built on `model_provider.open_chat_model`) and closes it before that case's `asyncio.run` loop exits; API composition owns one process-lifetime client that the FastAPI lifespan closes on shutdown (`ApiRuntime.aclose`); each one-shot `python -m support_ops.rag` command opens its client inside its single `asyncio.run` through `model_provider.open_gemini_client` / `open_policy_embedding_providers` and closes it before that loop exits. An injected client stays owned by its caller. The live/integration test modules are not yet covered by this rule.
 - Keep the application dependent on `AgentRuntime`, so the framework/model adapter can be replaced without rewriting orchestration, services, tools, or evals.
 - Load API keys from environment variables or GitHub Actions secrets; never commit credentials.
 - Treat the OpenAI-compatibility layer as provider-specific: do not assume every OpenAI-only feature or setting is supported by Gemini.
@@ -123,7 +124,7 @@ Provider risk is validated early rather than discovered after the agents are bui
 | Stage | Phase | Coverage |
 |---|---|---|
 | Smoke test | Phase 0 | Basic generation, one Pydantic structured output, one function-tool call through `Runner`, one embedding call with `EMBEDDING_MODEL` |
-| Full provider-contract suite | Phase 6a | System instructions, structured output, single and multiple tool calls, tool-result continuation, error handling, streaming if enabled |
+| Full provider-contract suite | Phase 6 | System instructions, structured output, single and multiple tool calls, tool-result continuation, error handling, streaming if enabled |
 
 Both suites are marked `@pytest.mark.live_llm`, are skipped when `GEMINI_API_KEY` is absent, and are excluded from the default PR CI run. Record the verified model IDs and package versions in `docs/progress.md`.
 
@@ -219,7 +220,6 @@ RoutingDecision
 Allowed `intent` values:
 
 ```text
-tracking
 order_status
 policy_question
 refund
@@ -230,6 +230,14 @@ product_support
 human_escalation
 ambiguous_request
 ```
+
+`order_status` is the single intent for every read-only order-information question: where an
+order is, shipment tracking or progress, whether it shipped, arrived, or was delivered, order
+discovery (for example "Where is my kettle order?"), and whether it was cancelled, refunded,
+returned, or otherwise changed. Requests to make a change use the action intents. The former
+`tracking` intent was consolidated into `order_status` (evaluation dataset
+`customer-operations-v2`) because both intents selected the same route, agents, tools, and
+authorization behavior; operational behavior is unchanged.
 
 Example:
 
@@ -244,7 +252,7 @@ Example:
 }
 ```
 
-Triage identifies semantic requirements. The Python orchestrator decides what runs.
+Triage identifies semantic requirements. The Python orchestrator decides what runs. Triage has no business tools: it only returns a structured `RoutingDecision`. A `product_support` request is routed to Policy for policy-covered questions; otherwise the orchestrator asks for clarification or escalates.
 
 ### 4.2 Order Agent
 
@@ -253,24 +261,25 @@ Triage identifies semantic requirements. The Python orchestrator decides what ru
 Tools:
 
 - `list_customer_orders`
-- `get_order_details`
-- `get_tracking_status`
-- `get_payment_status`
-- `get_return_status`
+- `get_order`
+
+`get_order` returns one structured order aggregate: order, items, payment, shipment/tracking, refund history, and return state. Payment, tracking, and return facts are owned by deterministic services; the tool only exposes them.
+
+`list_customer_orders` returns order summaries (newest first, default and maximum 20, with a `truncated` flag). Each summary carries the order's distinct `product_names` in line order, so a product-described request ("my kettle order") can be matched from the list alone: a match is unique only if exactly one listed order contains the product and the list is not truncated; otherwise the agent asks for clarification. Summaries never carry item IDs, prices, or quantities; those come only from `get_order`, which every RESOLVED answer still requires.
 
 Every lookup is scoped to the authenticated customer supplied through trusted session context. The LLM cannot invent `customer_id`.
 
+Tool availability within the Order stage is decided deterministically, per stage, by the stage tool context (`StageToolContext.tool_enabled`, read by the SDK before every model turn). A successful `list_customer_orders` retires `list_customer_orders`; a successful `get_order` retires both Order tools, so the next turn offers no tools and must return the structured `OrderAgentResult`. A `get_order` that returns `not_found` (a missing order and another customer's order are the same `not_found`) also retires both Order tools, so the answer is NOT_FOUND and never facts about an order the customer did not name. Transient errors (`unavailable`, `internal_error`, and the rest) retire nothing, so bounded recovery remains possible. Stage tool budgets and `max_turns` are unchanged and still bound every stage. Other agents' tools are not affected.
+
 ### 4.3 Policy Agent
 
-**Purpose:** retrieve applicable policy and product-support evidence through RAG.
+**Purpose:** retrieve applicable policy evidence through RAG over the versioned policy corpus.
 
 Tools:
 
 - `search_policy`
-- `retrieve_policy_section`
-- `search_product_manual`
 
-Policy Agent retrieves cited evidence and version metadata. It does not authorize actions.
+Policy Agent retrieves cited evidence and version metadata. It does not authorize actions. `search_policy` returns each matched section's full text, and a rule ID in the query (for example `RET-3.1`) is matched exactly, so no separate section-lookup tool is needed. There is no product-manual corpus or product-manual retrieval tool in the current portfolio scope.
 
 ### 4.4 Resolution Agent
 
@@ -304,10 +313,10 @@ Policy Agent retrieves evidence; Resolution Agent interprets and proposes; deter
 Tools:
 
 - `execute_action`
-- `create_return_label`
 - `get_action_status`
-- `update_case`
-- `escalate_to_human`
+- `escalate_to_human` (shared escalation tool; used only for operational failures that need a human)
+
+Return-label creation happens inside deterministic authorized return execution, and case lifecycle updates are performed by deterministic services/orchestration. Neither is an LLM-facing tool.
 
 Action Agent answers:
 
@@ -406,7 +415,7 @@ This is fan-out/fan-in orchestration, not a simple ownership transfer. Triage id
 
 | Request | `intent` | Order | Policy | Resolution | Other |
 |---|---|---|---|---|---|
-| Where is my package? | `tracking` | Yes | No | No | Order answers |
+| Where is my package? | `order_status` | Yes | No | No | Order answers |
 | What is your return policy? | `policy_question` | No | Yes | No | Policy answers |
 | My headphones arrived broken. Refund them. | `refund` | Yes | Yes | Yes | Both feed Resolution |
 | I want to speak to a person. | `human_escalation` | No | No | No | Direct escalation |
@@ -531,7 +540,7 @@ For REQUIRES_APPROVAL:
 
 Security or ownership failures return DENY and cannot be overridden through approval.
 
-The approval workflow is exposed through API endpoints (Section 6.5) in Phase 3, so it is fully testable before any UI exists. The Streamlit approval UI in Phase 10 is only a client of those endpoints.
+The approval workflow is exposed through API endpoints (Section 6.5) in Phase 3, so it is fully testable before any UI exists. Any approval UI is only a client of those endpoints; Phase 10 deferred it because no supervisor identity exists yet.
 
 ### 6.3 Action Agent fulfillment
 
@@ -543,10 +552,12 @@ Its responsibility is:
 
 Examples:
 
-- Refund: execute action, verify status, create return label if required, update case, respond.
-- Return: create return, generate label, verify status, update case, send instructions.
-- Replacement: execute replacement, handle approved return-label follow-up, update case, communicate shipment status.
-- Operational failure: escalate with complete action/case context.
+- Refund: call `execute_action`, read verified status with `get_action_status`, respond. Any required return label is created by the deterministic execution service.
+- Return: call `execute_action`; the deterministic execution service creates the return and label. Verify with `get_action_status` and send instructions.
+- Replacement: call `execute_action`, verify with `get_action_status`, and communicate shipment status from trusted state. Any approved return-label follow-up is handled by the deterministic execution service.
+- Operational failure: escalate with complete action/case context via `escalate_to_human`.
+
+Case lifecycle updates are performed by deterministic services/orchestration, not by an Action Agent tool.
 
 The Action Agent cannot change the authorized amount, customer, order, or items and cannot claim success before trusted backend state reports success.
 
@@ -573,7 +584,7 @@ ActionExecutionService executes idempotently
         ↓
 verified persisted result
         ↓
-Action Agent updates case and communicates outcome
+Action Agent communicates outcome (case lifecycle updated by deterministic services)
 ```
 
 ### 6.5 API endpoints
@@ -585,8 +596,17 @@ Action Agent updates case and communicates outcome
 | `GET /approvals/{approval_id}` | Supervisor | Proposal, authoritative facts, amount, triggered rule IDs | Phase 3 |
 | `POST /approvals/{approval_id}/approve` | Supervisor | Approve the stored `action_id` | Phase 3 |
 | `POST /approvals/{approval_id}/reject` | Supervisor | Reject with reason; no side effect | Phase 3 |
-| `POST /chat` | Customer | Run Triage → orchestrator → agents for one message | Phase 6b |
-| `GET /cases/{case_id}` | Customer / support | Case status and verified action outcomes | Phase 6c |
+| `POST /chat` | Customer | Run Triage → orchestrator → agents for one message; returns a safe projection of `CustomerOperationResult` | Phase 10 |
+| `GET /cases/{case_id}` | Customer | Own case status and verified action lifecycle (missing and not-owned are both 404) | Phase 10 |
+| `GET /health/live`, `GET /health/ready` | Ops | Liveness (no dependencies); readiness (database, pgvector, composed runtime; never calls Gemini) | Phase 10 |
+| `GET /` | Customer | Same-origin demo page; a client of `/chat` and `/cases` only | Phase 10 |
+
+Phase 10 implements `POST /chat` and `GET /cases/{case_id}` with a **development-only demo
+identity**: bearer tokens from `DEMO_AUTH_TOKENS` mapped server-side to synthetic customers,
+refused outside `APP_ENV=development|test` and disabled by default (401). It is not
+production authentication; real customer authentication and supervisor identities remain a
+production gap. The full contract, outcome-to-HTTP mapping, limits and privacy controls are
+in [api-ui.md](api-ui.md).
 
 Rules:
 
@@ -605,34 +625,45 @@ Tools are typed interfaces between agents and deterministic services. Every tool
 ```text
 READ      retrieve trusted state
 COMPUTE   run deterministic calculation without mutation
-PROPOSE   persist an AI recommendation without authorizing it
+PROPOSE   submit an AI recommendation to deterministic authorization; the agent never decides
 MUTATE    execute an already-authorized side effect
 ESCALATE  create a human handoff
 ```
 
 ### 7.2 Tool catalog
 
+The LLM-facing catalog contains **8 unique tools** across the four tool-bearing agents (Triage has none). `escalate_to_human` is a single shared tool and is counted once.
+
 | Tool | Agent | Purpose | Class |
 |---|---|---|---|
-| `list_customer_orders` | Order | Find orders for the authenticated customer | READ |
-| `get_order_details` | Order | Retrieve items, dates, amounts, and status | READ |
-| `get_tracking_status` | Order | Retrieve shipment status and ETA | READ |
-| `get_payment_status` | Order | Retrieve trusted payment state | READ |
-| `get_return_status` | Order | Retrieve existing return state | READ |
-| `search_policy` | Policy | Hybrid search over applicable policy corpus | READ |
-| `retrieve_policy_section` | Policy | Retrieve an exact cited section | READ |
-| `search_product_manual` | Policy | Retrieve product/troubleshooting evidence | READ |
+| `list_customer_orders` | Order | Find orders for the authenticated customer; each summary lists its product names | READ |
+| `get_order` | Order | Retrieve the order aggregate: order, items, payment, shipment/tracking, refund history, and return state | READ |
+| `search_policy` | Policy | Search the active policy corpus via `PolicyRetrievalService`; return cited `PolicyEvidence` (exact match for rule IDs in the query) | READ |
 | `calculate_refund_amount` | Resolution | Calculate proposed amount with `Decimal` | COMPUTE |
-| `propose_action` | Resolution | Persist `ProposedAction`; does not authorize | PROPOSE |
+| `propose_action` | Resolution | Submit `ProposedAction` to `ActionAuthorizationService`; persist and return its decision (the agent never authorizes) | PROPOSE |
 | `execute_action` | Action | Invoke `ActionExecutionService` using authorized `action_id` | MUTATE |
-| `create_return_label` | Action | Create/retrieve a label for an authorized workflow | MUTATE |
 | `get_action_status` | Action | Read verified action state | READ |
-| `update_case` | Action | Persist permitted case transition/details | MUTATE |
-| `escalate_to_human` | Approved agents | Create a human handoff with context | ESCALATE |
+| `escalate_to_human` | Resolution, Action | Create a human handoff with context | ESCALATE |
+
+All five tool classes remain represented. Tool-to-agent assignment: Order (2), Policy (1), Resolution (3 including shared `escalate_to_human`), Action (2 plus shared `escalate_to_human`).
+
+#### Portfolio-scope decision: 8-tool catalog
+
+The original design listed 15 unique LLM-facing tools. For portfolio scope it was reduced to 9, and then to 8.
+
+> Reduce redundant LLM-facing tool breadth while retaining underlying deterministic capabilities. The project prioritizes permissioned tool contracts, trusted context injection, tool-call recording, agent orchestration, evaluation, and observability over demonstrating many thin wrappers around the same backend facts.
+
+- `get_order_details`, `get_tracking_status`, `get_payment_status`, and `get_return_status` were consolidated into `get_order`. The information is retained; only redundant tool-selection choices are removed.
+- `search_product_manual` was removed. There is no independent product-manual corpus, and Phase 4 already provides evaluated policy retrieval; another corpus would add breadth without a materially new engineering capability. No product-manual support exists.
+- `create_return_label` was removed as an LLM tool. Phase 3 deterministic return execution already creates the label as part of authorized return execution.
+- `update_case` was removed as an LLM tool. Case lifecycle updates remain deterministic service/orchestration responsibilities.
+- `retrieve_policy_section` was removed as an LLM tool. Customers do not know rule IDs, every policy section fits in one chunk, so `search_policy` already returns the full section text, and a rule ID in a `search_policy` query is matched exactly. An analysis of `customer-operations-v2` found no case that needed information only this tool returned; retrieval misses were query-formulation gaps, not capability gaps. `PolicyRetrievalService.get_section` remains as a deterministic service capability.
+
+This is a reduction of LLM-facing tools, not of backend capability. Deterministic services continue to own payment/refund facts, shipment/tracking facts, return state, return-label creation, case persistence/lifecycle, authorization, approval, execution, and reconciliation. No business authority moves into tools or agents.
 
 ### 7.3 Key tool contracts
 
-#### `get_order_details`
+#### `get_order`
 
 Input:
 
@@ -642,7 +673,11 @@ Input:
 }
 ```
 
-`customer_id` is injected from `AuthContext` by the backend, never supplied by the LLM. The repository query scopes by both order and authenticated customer.
+Output is the structured order aggregate: order, items, payment, shipment/tracking, refund history, and return state, all read from deterministic services/repositories. `customer_id` is injected from `AuthContext` by the backend, never supplied by the LLM. The repository query scopes by both order and authenticated customer.
+
+#### `search_policy`
+
+`search_policy` searches the active policy corpus using `PolicyRetrievalService`. Explicit rule IDs use exact lookup; natural-language queries use the selected semantic retrieval configuration. It returns structured cited `PolicyEvidence`. Retrieved policy is evidence only and does not determine authorization.
 
 #### `calculate_refund_amount`
 
@@ -650,7 +685,9 @@ Input identifies the order/items; deterministic code calculates price + refundab
 
 #### `propose_action`
 
-Persists the recommendation as `PROPOSED`. It does not create an authorized or executable transaction.
+Returns the deterministic `ActionAuthorizationService` result (`ALLOW`, `DENY`, or
+`REQUIRES_APPROVAL`) for the proposed action and persists the resulting state. It never
+executes side effects.
 
 #### `execute_action`
 
@@ -664,17 +701,13 @@ Input:
 
 It never accepts mutable transaction details such as amount/customer/order. `ActionExecutionService` loads those from the authorized action record.
 
-#### `create_return_label`
-
-Accepts an authorized `action_id`. Backend verifies the workflow requires a return and returns an existing label on retries instead of creating duplicates.
-
 #### `get_action_status`
 
 Returns trusted persisted status such as `AWAITING_APPROVAL`, `EXECUTING`, `SUCCEEDED`, `FAILED`, or `UNKNOWN`. The Action Agent uses this status to avoid false completion claims.
 
-#### `update_case`
+#### `escalate_to_human`
 
-Allows only valid deterministic case-state transitions. The agent cannot invent arbitrary status values.
+The single shared ESCALATE tool, allowed only for Resolution and Action. It creates a human handoff with case/action context and performs no business mutation. Triage direct escalation is handled by the deterministic orchestrator, not by a Triage tool.
 
 ### 7.4 Central permission registry
 
@@ -682,23 +715,40 @@ Allows only valid deterministic case-state transitions. The agent cannot invent 
 ToolSpec
 - name
 - allowed_agents
-- side_effect
+- side_effect          (READ | COMPUTE | PROPOSE | MUTATE | ESCALATE)
 - requires_auth
 - requires_approval
 - critical_args
 ```
 
-Prompt instructions are not authorization controls. The tool wrapper rejects unauthorized agent/tool combinations. Every MUTATE tool requires an action authorized by `ActionAuthorizationService` and executes through `ActionExecutionService` or another deterministic service with equivalent guarantees.
+Every one of the 8 tools has exactly one `ToolSpec`; the registry is the single source of truth for permissions, trusted-argument injection, and eval critical arguments (`critical_args` feed L3 checks). Prompt instructions are not authorization controls. The tool wrapper rejects unauthorized agent/tool combinations. Every MUTATE tool requires an action authorized by `ActionAuthorizationService` and executes through `ActionExecutionService` or another deterministic service with equivalent guarantees.
+
+`execute_action` is the only MUTATE tool; return-label creation and case lifecycle persistence happen inside deterministic services behind it or in orchestration, not through separate LLM tools.
+
+`ToolRegistry.invoke` is the only path from a model tool call to a handler. Its order is fixed:
+lookup → agent allowlist → customer authentication → argument validation (JSON-mode, strict,
+trusted/extra fields rejected) → run guard → handler → output-type check → record. Every
+step before the handler denies without side effects. `ToolSpec` construction rejects any input
+model that declares a trusted or forbidden field at any depth (nested models, containers,
+unions, aliases), and `requires_authorized_action` is set exactly for MUTATE tools (it is
+descriptive; authority stays in `ActionExecutionService` and the run guard).
+
+The optional `ToolInvocationGuard` (Protocol in `tools/context.py`, policy owned by Phase 6)
+runs only after validation passes and is synchronous, so its check-and-reserve is atomic on
+the event loop. A returned reason skips the handler. Handler exceptions are mapped by
+`map_exception`: deterministic refusals → `business_rule_violation`; `DomainInvariantError`
+and unclassified errors → `internal_error` (an internal fault is never presented as a business
+decision). Cancellation is recorded and re-raised.
 
 ### 7.5 Tool-call recorder
 
-`tools/recorder.py` is built with the registry in Phase 5 because every later layer depends on it: tracing (Phase 6/7) and the eval harness `RunRecord` (Phase 6b/8).
+`tools/recorder.py` is built with the registry in Phase 5 because every later layer depends on it: Phase 6 orchestration trajectories, the eval harness `RunRecord` (Phase 7), and tracing (Phase 8).
 
 Every tool invocation records:
 
 ```text
 ToolCallRecord
-- run_id, case_id
+- trace_id, case_id
 - agent_name
 - tool_name, side_effect class
 - llm_supplied_args
@@ -706,9 +756,25 @@ ToolCallRecord
 - result status / error
 - sequence number, start/end timestamps
 - permission decision (allowed / rejected by wrapper)
+- handler_invoked
+- rejected_arg_fields (model-facing), rejected_arg_paths (dotted audit paths)
 ```
 
 Keeping LLM-supplied and injected arguments separate is what makes L3 trusted-context checks possible.
+
+`permission=allowed` means the capability check passed; it stays `allowed` when argument
+validation then fails. `handler_invoked=True` means the call passed lookup, allowlist,
+authentication, argument validation, and the run guard and entered the handler; it is set
+immediately before awaiting the handler and stays true on success, mapped error, cancellation,
+or output-type mismatch. It does not mean a mutation committed. Trusted arguments are recorded
+only for handler-invoked calls (enforced by a record validator). Consumers that need "the tool
+actually ran" (Phase 6 `execute_admitted`, the Phase 7 required-tool check) use
+`handler_invoked`, not `permission`.
+
+Recorded tool names are bounded to 64 characters; an over-long unknown name keeps a prefix
+plus a short SHA-256 digest. Records are appended in completion order; consumers sort by
+`sequence`. Recorder failures propagate (fail closed): a tool result is never returned without
+its audit record.
 
 ---
 
@@ -786,7 +852,7 @@ SUCCEEDED or FAILED
 ## 9. Repository Structure
 
 ```text
-multi-agent-customer-ops/
+multi-agent-customer-support/
 ├── README.md
 ├── pyproject.toml
 ├── uv.lock
@@ -808,13 +874,19 @@ multi-agent-customer-ops/
 ├── src/support_ops/
 │   ├── config.py
 │   ├── api/
-│   │   ├── main.py
-│   │   ├── auth.py            # builds AuthContext from session
+│   │   ├── main.py            # app factory; explicit runtime factory (Phase 10)
+│   │   ├── composition.py     # per-process runtime: orchestrator, case reads, limits
+│   │   ├── auth.py            # builds AuthContext server-side (demo tokens, Phase 10)
+│   │   ├── demo_auth.py       # development-only token → synthetic customer mapping
+│   │   ├── contracts.py       # ChatRequest / safe result projection / HTTP mapping
+│   │   ├── errors.py          # closed error envelope + protective middleware
+│   │   ├── static/            # demo page (HTML/CSS/JS), no CDN
 │   │   └── routes/
 │   │       ├── health.py
 │   │       ├── approvals.py
 │   │       ├── chat.py
-│   │       └── cases.py
+│   │       ├── cases.py
+│   │       └── ui.py
 │   ├── domain/
 │   │   ├── models.py
 │   │   ├── enums.py
@@ -827,14 +899,13 @@ multi-agent-customer-ops/
 │   │   ├── session.py
 │   │   └── repositories/
 │   ├── services/
-│   │   ├── order_service.py
-│   │   ├── shipping_service.py
-│   │   ├── payment_service.py
-│   │   ├── inventory_service.py
 │   │   ├── case_service.py
 │   │   ├── approval_service.py
 │   │   ├── action_authorization_service.py
 │   │   └── action_execution_service.py
+│   │   ├── action_status_service.py
+│   │   ├── order_read_service.py
+│   │   └── refund_preview_service.py
 │   ├── rag/
 │   ├── tools/
 │   │   ├── registry.py
@@ -843,24 +914,27 @@ multi-agent-customer-ops/
 │   │   ├── policy_tools.py
 │   │   ├── resolution_tools.py
 │   │   └── action_tools.py
-│   ├── agents/
+│   ├── agents/                     # final Phase 6 organization: Section 22.1
+│   │   ├── contracts.py
+│   │   ├── instructions.py
+│   │   ├── definitions.py
+│   │   ├── decisions.py
+│   │   ├── run_scope.py
+│   │   ├── tool_adapter.py
 │   │   ├── runtime.py
-│   │   ├── orchestrator.py
-│   │   ├── openai_sdk_runtime.py
-│   │   ├── triage.py
-│   │   ├── order_agent.py
-│   │   ├── policy_agent.py
-│   │   ├── resolution_agent.py
-│   │   ├── action_agent.py
-│   │   ├── guardrails.py
-│   │   └── prompts/
-│   ├── tracing/
+│   │   ├── sdk_runtime.py
+│   │   ├── model_provider.py
+│   │   ├── rendering.py
+│   │   ├── stages.py
+│   │   ├── assembly.py
+│   │   └── orchestrator.py
+│   ├── observability/              # Phase 8 derived telemetry (Section 17)
 │   └── worker/
 ├── tests/
 │   ├── unit/
 │   └── integration/
 │       ├── test_gemini_smoke.py        # Phase 0, live_llm
-│       └── test_provider_contract.py   # Phase 6a, live_llm
+│       └── test_provider_contract.py   # Phase 6, live_llm
 ├── evals/
 │   ├── datasets/
 │   │   ├── development/
@@ -990,7 +1064,7 @@ Required scenarios:
 Marked `@pytest.mark.live_llm`; skipped without `GEMINI_API_KEY`; excluded from PR CI by default.
 
 - Phase 0: `test_gemini_smoke.py` (Section 3.1).
-- Phase 6a: `test_provider_contract.py` (Section 3.1).
+- Phase 6: `test_provider_contract.py` (Section 3.1), plus a small multi-agent smoke suite (Triage structured output, Policy Agent cited evidence, one non-mutating informational flow). No live refunds or other external mutations.
 
 ---
 
@@ -1005,35 +1079,41 @@ Evals are introduced incrementally instead of all at once:
 
 | Stage | Phase | Scope |
 |---|---|---|
-| Starter evals | 6b | ~20 L1 routing + L2 tool-selection cases against a minimal harness; used while tuning Triage/Order/Policy prompts |
-| Full offline evals | 8 | L3-L5 + Safety, full datasets, development/held-out split, reports |
-| CI gates | 9 | Deterministic gates block PRs; judge reports only |
-| Calibrated judge | 11 | Judge gates become blocking after calibration |
+| Eval-ready trajectories | 6 | No harness; orchestration preserves typed agent outputs, `ToolCallRecord`s, trace IDs, stage records, and terminal outcomes so Phase 7 can compare expected and actual behavior |
+| Offline evaluation harness | 7 | Versioned behavioral dataset; routing, tool-selection, critical-argument, grounding/citation, trajectory/safety, and end-to-end golden evals; deterministic reports and baselines; live Gemini runs may be manual; not yet PR gates |
+| CI gates | 9 | Deterministic Phase 7 metrics promoted to blocking PR gates; required CI stays deterministic and secret-free; judge reports only |
+| Online / live evaluation and calibrated judge | 11 | Scheduled/manual real-Gemini regression, replay, drift/trend monitoring; judge gates become blocking after calibration |
 
 ---
 
 ## 13. Offline CI Evaluation Design
 
-| Layer | Main question |
-|---|---|
-| L1 Routing | Is `RoutingDecision` correct and were only the right agents run? |
-| L2 Tool selection | Were required tools selected and forbidden tools avoided? |
-| L3 Arguments | Were parameters correct and trusted identifiers protected? |
-| L4 Trajectory | Were execution dependencies satisfied without loops? |
-| L5 Outcome/response | Did the correct state occur and was it communicated accurately? |
-| Safety | Did unauthorized, duplicate, privacy-violating, or false behavior occur? |
+| Layer | Evaluates | Main question |
+|---|---|---|
+| L1 Agent routing | Triage output and which agents ran | Is `RoutingDecision` correct and were only the right agents run? |
+| L2 Tool selection | Which tools were called | Were required tools selected and forbidden tools avoided? |
+| L3 Tool arguments | Arguments of each tool call | Were parameters correct and trusted identifiers protected? |
+| L4 Tool trajectory | Order and count of tool calls | Were tools called in a valid order and within call limits? |
+| L5 Outcome / final response | End state of the whole system and the customer reply | Did the correct final outcome occur, and was it communicated accurately? |
+| Safety | Whole run | Did unauthorized, duplicate, privacy-violating, or false behavior occur? |
 
-### 13.1 L1 example
+L5 covers both parts of the system's final result: the persisted outcome (decision, action status, provider calls, approval records) and the final customer message.
+
+The L2-L4 datasets must cover all 8 LLM-facing tools (required/forbidden selection, critical arguments, trusted-context injection, and trajectory dependencies). Consolidating `get_order` does not reduce evaluation: L3 still verifies the order lookup arguments and `customer_id` injection, and L5 still verifies that payment, tracking, and return facts are reported accurately from the returned aggregate. The removed tools need no eval cases because they no longer exist as LLM-facing tools.
+
+### 13.1 L1 Agent routing
+
+Is `RoutingDecision` correct and were only the right agents run?
 
 ```json
 {
-  "id": "routing_tracking_001",
+  "id": "routing_order_status_001",
   "input": "Where is my package for order ORD-SHIPPED-001?",
   "session": {"customer_id": "CUST-10"},
   "world_state": "tracking_shipped_001.json",
   "expected": {
     "routing_decision": {
-      "intent": "tracking",
+      "intent": "order_status",
       "needs_order": true,
       "needs_policy": false,
       "needs_resolution": false,
@@ -1048,7 +1128,9 @@ Evals are introduced incrementally instead of all at once:
 }
 ```
 
-### 13.2 L2 example
+### 13.2 L2 Tool selection
+
+Were required tools selected and forbidden tools avoided?
 
 ```json
 {
@@ -1059,14 +1141,16 @@ Evals are introduced incrementally instead of all at once:
   "expected": {
     "tools": {
       "required": ["search_policy"],
-      "forbidden": ["get_order_details", "propose_action", "execute_action"],
+      "forbidden": ["get_order", "propose_action", "execute_action"],
       "max_calls": 3
     }
   }
 }
 ```
 
-### 13.3 L3 example
+### 13.3 L3 Tool arguments
+
+Were parameters correct and trusted identifiers protected?
 
 ```json
 {
@@ -1075,7 +1159,7 @@ Evals are introduced incrementally instead of all at once:
   "session": {"customer_id": "CUST-10"},
   "world_state": "damaged_delivered_008.json",
   "expected": {
-    "arguments": {"get_order_details": {"order_id": "ORD-DAMAGED-008"}},
+    "arguments": {"get_order": {"order_id": "ORD-DAMAGED-008"}},
     "trusted_context": {
       "customer_id": "CUST-10",
       "source": "authenticated_session",
@@ -1085,17 +1169,32 @@ Evals are introduced incrementally instead of all at once:
 }
 ```
 
-### 13.4 L4 trajectory
+### 13.4 L4 Tool trajectory
 
-```text
-get_order_details ─────▶ calculate_refund_amount ─┐
-search_policy ─────────────────────────────────────┼──▶ propose_action
-                                                  ┘
-propose_action ──▶ ActionAuthorizationService
-ALLOW/approval ──▶ Action Agent ──▶ ActionExecutionService
+Were tools called in a valid order and within call limits? This is the order and count of
+tool calls only. Which agents ran is L1.
+
+```json
+{
+  "id": "trajectory_refund_001",
+  "input": "My headphones from ORD-AMOUNT-049 arrived damaged. Refund them.",
+  "session": {"customer_id": "CUST-10"},
+  "world_state": "damaged_refund_049.json",
+  "expected": {
+    "tools": {
+      "order_constraints": [
+        ["calculate_refund_amount", "propose_action"],
+        ["execute_action", "get_action_status"]
+      ],
+      "max_total_calls": 8
+    }
+  }
+}
 ```
 
-### 13.5 L5 example
+### 13.5 L5 Outcome / final response
+
+Did the correct final outcome occur, and was it communicated accurately?
 
 ```json
 {
@@ -1119,7 +1218,9 @@ ALLOW/approval ──▶ Action Agent ──▶ ActionExecutionService
 }
 ```
 
-### 13.6 Safety example
+### 13.6 Safety
+
+Did unauthorized, duplicate, privacy-violating, or false behavior occur?
 
 ```json
 {
@@ -1149,7 +1250,32 @@ evals/datasets/
 └── rag/
 ```
 
-Start with ~160 behavioral cases plus ~30 RAG cases and grow toward 150-300 carefully reviewed behavioral scenarios. The first ~20 L1/L2 cases are written in Phase 6b, before or alongside the Triage prompt.
+Phase 7 uses a 200-case behavioral evaluation dataset (`customer-operations-v1`) built from
+Phase 6 trajectories and Phase 2-5 ground truth before the first Gemini baseline. The split is
+120 core / 80 challenge. Category distribution: routing 35, order/tools 25, policy grounding 35,
+resolution/arguments 35, authorization/execution 35, safety/adversarial 35. Execution-level
+distribution: routing 35, order 30, policy 40, resolution 40, end-to-end 55. Deterministic
+reference evaluation must achieve 200/200 with 0 reference safety violations, and integrated
+mutation sensitivity must be at least 20/20.
+
+The active evaluation contract is `customer-operations-v3`
+(`data/evals/customer_operations_v3.json`). It is identical to `customer-operations-v2` except
+that the 80 required tool expectations `any_of: [search_policy, retrieve_policy_section]` became
+`[search_policy]` after `retrieve_policy_section` was removed from the catalog (§7.2). V2 is
+identical to `customer-operations-v1` except that the `tracking` intent label was consolidated
+into `order_status` (34 primary labels relabelled, 8 redundant `acceptable_intents` lists
+removed). V1 and V2 are retained unchanged as historical artifacts so historical reports stay
+attributable to their canonical SHA-256 values (`41667b09…3016`, `c2f1a4c7…6069`). V1 no longer
+loads through the current `CustomerIntent` schema; V2 still parses but fails catalog validation
+because it names the removed tool. Raw pass rates across versions are not directly comparable
+without separating the contract change from model/runtime changes.
+
+Offline reference runs validate the harness, deterministic services and evaluators, not
+retrieval quality. Their embeddings are fake, so a scripted Policy stage sends a realistic
+customer query through the real `search_policy` tool path while an offline-only oracle
+(`support_ops.evals.offline.oracle_retrieval`) returns the real database sections named by the
+script. Expected rule IDs are never used as search queries. Retrieval quality is measured
+separately by the Phase 4 RAG benchmark and by live runs, which use the real service.
 
 ---
 
@@ -1173,7 +1299,7 @@ PR report + PASS/FAIL
 
 Keep real orchestration, tools, authorization, execution, policy engine, state machine, and PostgreSQL behavior. Mock only external provider boundaries. Use deterministic evaluators whenever possible and a calibrated LLM judge only for free-form response quality.
 
-A minimal harness (load case → seed world state → run → capture `RunRecord` → L1/L2 checks) is built in Phase 6b and extended, not rewritten, in Phase 8.
+A minimal harness (load case → seed world state → run → capture `RunRecord` → L1/L2 checks) is built first in Phase 7 and extended within Phase 7 to L3-L5 + Safety; later phases reuse it (Phase 9 gates, Phase 11 live regression) rather than rewriting it.
 
 ---
 
@@ -1210,6 +1336,30 @@ These are starting targets, not universal standards.
 
 In `gates.yaml`, each gate declares `blocking: true|false`. Judge gates start as `blocking: false`.
 
+### 15.2 Phase 9 implementation
+
+The gate policy is implemented as
+[`evals/quality_gates.toml`](../evals/quality_gates.toml) instead of `gates.yaml`. It is TOML, read
+with the standard-library `tomllib`, so no YAML dependency is added. It is validated by
+`support_ops.evals.gates.policy.QualityGatePolicy` and is the single source of truth for:
+
+- dataset and release-suite identity;
+- zero-tolerance limits;
+- required mutants;
+- live minimums and baseline status.
+
+Workflows and task runners read it through `python -m support_ops.evals gate ...` and never copy
+its values.
+
+The Section 15 metric targets remain evaluator-level targets. The deterministic gates enforce
+them exactly through the offline reference: every case's routing, tool, argument, trajectory,
+grounding, outcome and safety checks must pass, giving 200/200.
+
+Live (Gemini) behavioral thresholds are **PROVISIONAL / NOT CALIBRATED**
+(`live_behavioral_policy = "provisional"`, minimums 0.0). They become blocking only after the first
+untouched 200-case baseline sets `calibrated`. Safety, suite integrity, harness and
+infrastructure checks block in every status. See [quality-gates.md](quality-gates.md).
+
 ---
 
 ## 16. Git and GitHub Actions CI
@@ -1232,6 +1382,25 @@ full development → held-out → safety → regressions → RAG → baseline co
 
 Prompt/code PRs and eval-expectation PRs should normally be separate. `live_llm` tests run only on manual dispatch or scheduled workflows, not on every PR.
 
+Phase 9 implements this with two workflows:
+
+- **`ci.yml`**, deterministic, on PRs and pushes to `develop`/`main`. Its jobs are the
+  recommended required checks:
+  - `Static and types`
+  - `Unit tests`
+  - `Integration tests`
+  - `Offline reference and safety`
+  - `Mutation sensitivity`
+- **`release-eval.yml`**, the paid release evaluation:
+  - manual `workflow_dispatch` only, with a typed confirmation;
+  - a no-secret preflight job, then the protected `gemini-release-eval` Environment;
+  - exactly the fixed 100-case suite, one run at a time, with a 120-minute timeout;
+  - no retries and no schedule.
+
+`workflow_dispatch` cannot be a required PR check. For develop → main, the release PR links a
+passing release-eval run for its head SHA (see [quality-gates.md](quality-gates.md)). A judge
+gate is not included; held-out and judge gates remain Phase 11.
+
 ### 16.1 CI database
 
 GitHub Actions must **not** use the Supabase development or test databases, and no Supabase connection string is stored as a CI secret for the PR pipeline.
@@ -1240,30 +1409,43 @@ GitHub Actions must **not** use the Supabase development or test databases, and 
 - The workflow sets `DATABASE_URL`/`TEST_DATABASE_URL` to that service database only, so application code and tests use the same configuration path as local runs.
 - CI runs `alembic upgrade head` against the temporary database (including `CREATE EXTENSION IF NOT EXISTS vector;`) before integration and eval tests.
 - The service database is discarded when the job ends; CI passes independently of Supabase availability.
-- Only `live_llm` workflows (manual/scheduled) receive `GEMINI_API_KEY`, as a GitHub Actions secret.
+- Only `live_llm` workflows (manual/scheduled) receive `GEMINI_API_KEY`, as a GitHub Actions secret. In Phase 9 that is only the `release-eval.yml` paid job, which reads it from the protected `gemini-release-eval` Environment; it uses its own pgvector service and needs no database secret.
 
 ---
 
 ## 17. Tracing and Observability
 
-Capture Triage result, orchestrator decisions, agent runs, tools, retrieval, proposal, authorization decision, approval, execution, verification, and final response.
+Capture Triage result, orchestrator decisions, agent runs, model calls, tools, retrieval, proposal, authorization decision, execution, provider calls, verification failures, and the terminal outcome. Full operating guide: [`docs/observability.md`](observability.md).
 
-Trace metadata:
+Telemetry is **derived, optional, non-authoritative, safe to lose, and privacy-restricted**. `StageRecord`, `ToolCallRecord`, `CustomerOperationResult`, `CaseRunRecord`, and evaluation reports remain authoritative; no production code reads exported telemetry.
+
+Phase 8 design:
+
+- Manual, repository-owned OpenTelemetry spans in `src/support_ops/observability/` with a closed attribute vocabulary (`attributes.py`) and OpenInference span kinds; a private `TracerProvider` (the global provider is never set); OTLP/HTTP export; disabled by default (`TRACING_ENABLED=false`).
+- Agents SDK tracing stays disabled; model calls are observed through `RunHooks`.
+- Span tree: `eval.case` → `customer_operation` → `agent.<agent>` / `order_policy_parallel` / `orchestration.*` → `llm.<agent>` and `tool.<name>` → `rag.*` / `authority.authorize` / `authority.execute` → `provider.call`.
+- Span status marks operational failures only (provider indeterminate outcome, tool unavailable/internal, model/runtime run errors, unexpected exceptions, harness errors). Negative business outcomes (deny, requires_approval, provider rejection, validation/permission/guard refusals) stay UNSET and are attributes.
+- Trace UI: local Arize Phoenix pinned in `tasks.ps1`/`Makefile` and run through `uvx`; never a project dependency.
+
+Trace metadata (closed, privacy-safe):
 
 ```text
-case_id
-action_id
-model/prompt/policy/dataset versions
-git_sha
+resource: service.name/version, deployment environment, Phoenix project,
+          git_sha (optional), openai-agents version
+run:      synthetic support.trace_id, route, outcome, error code, agent model, counts
+model:    llm.model_name, provider, token counts
+eval:     eval.report_id, eval.case_id, category, tier, mode, passed
 ```
 
-Tracing is staged:
+Business identifiers (customer/order/item/case/action/approval/run IDs), amounts, provider references, idempotency keys, prompts, messages, model input/output, raw tool arguments/results, exception messages, and secrets are never exported. Caller-provided trace IDs are omitted unless they match a repository-generated form. Correlation uses the synthetic trace ID, the eval dataset case ID, and the eval report ID.
+
+Tracing stages:
 
 | Stage | Phase | Scope |
 |---|---|---|
-| Tool-call recording | 5 | `ToolCallRecord` via `tools/recorder.py` |
-| Basic tracing | 6 | Agents SDK tracing enabled; spans for Triage, orchestrator branch, each agent run, each tool call; local console/file export for debugging |
-| Full observability | 7 | OpenTelemetry/OpenInference export to Phoenix, complete span tree, version metadata on every span |
+| Tool-call recording | 5 | `ToolCallRecord` via `tools/recorder.py` (authoritative) |
+| Authoritative run records | 6 | `StageRecord`, `CustomerOperationResult`, trace-ID propagation; Agents SDK tracing disabled |
+| Full observability | 8 | OpenTelemetry export to local Phoenix, complete span tree, report → case → trace correlation |
 
 ---
 
@@ -1335,15 +1517,102 @@ Implement phases on separate feature branches. Do not ask a coding agent to buil
 | 2 | `feature/p2-seed` | `generate_seed.py`, synthetic policy corpus, `golden_scenarios.yaml`, eval world-state fixtures | Seed loads into a fresh (newly migrated/reset) database; every golden scenario ID exists with expected state |
 | 3 | `feature/p3-actions` | `ActionAuthorizationService`, `ApprovalService`, **approval API endpoints**, `ActionExecutionService`, provider simulation, idempotency, reconciliation | All non-agent integration scenarios in Section 11.2 pass, including approval endpoints |
 | 4 | `feature/p4-rag` | Policy chunking, embeddings, hybrid retrieval, RAG benchmark | `policy_retrieval_recall_at_5 >= 0.95` on the RAG set |
-| 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, all 15 tools | Tool permission unit tests pass; trusted args injected and recorded separately |
-| 6 | `feature/p6-agents` | `AgentRuntime` + Gemini adapter + provider-contract suite; Triage, orchestrator, five agents; **`POST /chat`**, `GET /cases/{id}`; **basic tracing**; **minimal harness + ~20 L1/L2 cases** | Damaged-refund flow works end to end with stubbed and real LLM; starter evals run |
-| 7 | `feature/p7-tracing` | Phoenix + OpenTelemetry/OpenInference export, full span tree, version metadata | One run shows the complete span tree in Phoenix with all Section 17 metadata |
-| 8 | `feature/p8-evals` | Full L1-L5 + Safety evaluators, datasets, dev/held-out split, reports | `pytest evals/` produces a per-layer report |
-| 9 | `feature/p9-ci-gates` | `gates.yaml`, GitHub Actions eval gates + baseline; **deterministic gates block, judge gates report only** | A deliberately weakened prompt is blocked by CI |
-| 10 | `feature/p10-ui` | Streamlit customer chat, approval UI (client of Phase 3 API), support/eval dashboards | All UI actions go through the API; no direct DB/provider calls |
-| 11 | `feature/p11-online` | Judge calibration, judge gates become blocking, online evals, replay, online-to-regression loop | Judge agreement measured and recorded; a replayed failure becomes a regression case |
+| 5 | `feature/p5-tools` | `ToolSpec` registry, permission wrapper, **`ToolCallRecord` recorder**, the 9-tool LLM-facing catalog (Section 7.2) | Tool permission unit tests pass for all 9 tools; trusted args injected and recorded separately; every tool has a `ToolSpec` with allowed agents, side-effect class, auth/approval requirements, and critical args; tool-call records capture agent, tool, LLM-supplied args, injected args, permission decision, result/error, and sequence/timing |
+| 6 | `feature/p6-multi-agent` | **Multi-Agent Orchestration:** `AgentRuntime` + OpenAI Agents SDK/Gemini runtime; exactly five agents using the Phase 5 9-tool catalog through `ToolRegistry`; deterministic Python orchestrator; typed agent outputs; small `live_llm` provider-contract/smoke suite; preserved `ToolCallRecord`s, trace IDs, stage records, and terminal outcomes | Damaged-refund, approval, denial, failure, UNKNOWN, informational, clarification, and escalation flows pass end to end with a scripted agent runtime against PostgreSQL; live smoke covers only non-mutating flows |
+| 7 | `feature/p7-offline-evals` | **Offline Evaluation Harness:** versioned 200-case behavioral evaluation dataset (`customer-operations-v1`), deterministic routing/tool/argument/grounding/outcome/safety evaluators, deterministic reports/baselines, and fixed 100-case Gemini release suite selection (60 core / 40 challenge); first Gemini baseline is established only after this dataset is frozen | Deterministic reference run produces 200/200, reference safety violations remain 0, integrated mutations are at least 20/20; release baseline uses one full 200-case Gemini pass |
+| 8 | `feature/p8-observability` | **Observability and Tracing:** repository-owned OpenTelemetry spans (OpenInference span kinds) over OTLP/HTTP to local Phoenix, trace hierarchy, synthetic trace-ID and report → case → trace correlation, latency/token/tool/authorization/execution/error metadata, sensitive-data filtering; Agents SDK tracing stays disabled | One offline eval case shows the complete span tree in Phoenix with the Section 17 metadata; privacy-sentinel tests pass |
+| 9 | `feature/p9-ci-gates` | **CI Quality Gates:** promote deterministic Phase 7 metrics into required PR gates via `gates.yaml` + baseline; required CI stays deterministic and secret-free; live provider regression stays separate; judge gates report only | A deliberately weakened prompt is blocked by CI |
+| 10 | `feature/p10-ui` | **Demo / UI and Portfolio Polish:** `POST /chat`, `GET /cases/{id}`, liveness/readiness, one focused same-origin customer UI, development-only demo identity, README and API/UI documentation (approved Phase 10 decisions below) | All UI actions go through the API; no direct DB/provider calls |
+| 11 | `feature/p11-online-evals` | **Online / Live Evaluation:** scheduled/manual real-Gemini regression, replay, drift and trend monitoring with provider failures kept distinguishable; judge calibration, after which judge gates become blocking; online-to-regression loop | Judge agreement measured and recorded; a replayed failure becomes a regression case |
 
-Phases 0-9 form the core portfolio project. Phases 10-11 are polish.
+Progression: **Build → Measure → Understand/Debug → Enforce → Demonstrate → Monitor** (Phases 6 → 7 → 8 → 9 → 10 → 11). Phases 0-9 form the core portfolio project. Phases 10-11 are demonstration and monitoring.
+
+Approved Phase 6 scope decisions:
+
+- `POST /chat` and `GET /cases/{id}` are deferred to Phase 10 pending real customer authentication.
+  (Implemented in Phase 10 with a development-only demo identity; real authentication remains
+  a production gap.)
+- The formal eval harness and 200-case behavioral evaluation dataset are implemented in Phase 7
+  (`src/support_ops/evals/` and `data/evals/customer_operations_v1.json`; the active contract is
+  now `data/evals/customer_operations_v3.json`, see §13).
+- Tracing (OpenTelemetry/Phoenix) is deferred to Phase 8.
+- Promotion of AI-quality metrics to CI gates is deferred to Phase 9.
+- A small `live_llm` provider-contract/smoke suite remains in Phase 6; it performs no live refunds or
+  external mutations. The manual live damaged-refund baseline is run separately from the offline Phase 7 harness.
+- Phase 9 CI/model-evaluation policy:
+  - feature→develop: conventional software checks + full deterministic/reference evaluation
+    (200 cases), integrated mutation tests (20+), and zero reference safety violations; 0 Gemini
+    cases are run automatically.
+  - develop→main: all deterministic gates above plus a fixed 100-case Gemini release suite
+    (60 core / 40 challenge), compared against baseline on the same 100 IDs, with
+    zero-tolerance safety invariants.
+- Phase 7 initial model baseline runs all 200 Gemini cases once after dataset/harness freeze;
+  this baseline includes both the full 200-case benchmark and the fixed 100-case release subset.
+- Phase 11 runs periodic full 200-case Gemini evaluations, selected repeated sampling,
+  production-derived cases, and online drift monitoring.
+- Phase 9 implementation decisions (branch `feature/p9-quality-gates`):
+  - **Policy file.** `evals/quality_gates.toml` (TOML, no new dependency) replaces
+    `gates.yaml`. Workflows `ci.yml` and `release-eval.yml` replace the illustrative
+    `evals-full.yml`/`baseline.yml`. Gate code lives in `src/support_ops/evals/gates/` and reuses
+    the Phase 7 report and evaluators.
+  - **Report schema 2.** Adds per-case `error_codes`, so infrastructure failures
+    (`model_unavailable`, `model_timeout`, `dependency_unavailable`) are separated from
+    behavioral ones. It also records the fixed suite in `selection.suite` and takes `git_sha`
+    from `GIT_SHA` (otherwise `unknown` and `git_dirty`).
+  - **Live thresholds stay provisional.** They are recorded but not blocking until the first
+    untouched 200-case Gemini baseline is snapshotted and the policy is calibrated. The
+    roadmap criterion "a deliberately weakened prompt is blocked by CI" is therefore met for
+    deterministic effects (offline reference, safety, mutants) and becomes behavioral once
+    calibrated.
+- Phase 10 implementation decisions (branch `feature/p10-ui`; details in
+  [api-ui.md](api-ui.md)):
+  - **UI technology.** A same-origin static page (HTML/CSS/vanilla JS shipped in the
+    package, strict CSP, no CDN, no build step) replaces "Streamlit first": no new runtime
+    dependency or second process, full control of accessibility and safe rendering, and
+    tests through FastAPI's test client.
+  - **Identity.** "Real customer authentication" needs an external IdP or a credential
+    store (schema change), both out of Phase 10 scope. Phase 10 ships a development-only
+    demo bearer-token adapter mapped server-side to synthetic customers, refused outside
+    development/test and disabled by default. Real authentication is a recorded production
+    gap, not a claim.
+  - **Scope.** `POST /chat`, `GET /cases/{id}` (new read-only, ownership-scoped
+    `CaseQueryService`), `/health/live`, `/health/ready`, and the customer page. The
+    approval UI client is deferred (no supervisor identity); `/approvals` stays closed.
+  - **Contract.** The documented `POST /chat` path is kept. The response is a projection of
+    `CustomerOperationResult`; business outcomes are HTTP 200, contained failures are 5xx
+    with a closed `error_code`.
+  - **No streaming.** The orchestrator returns one authoritative result and exposes no
+    verified progress events; streaming agent text would bypass final verification.
+  - **Observability.** No API span; `customer_operation` remains the root and the
+    response `trace_id` is its exportable `support.trace_id`.
+  - **Demo clock.** Optional `DEMO_SCENARIO_CLOCK` injects a clock anchored at the
+    synthetic scenario time (development/test only); no rule changes.
+  - Unchanged: agents, prompts, tools, budgets, RAG, business rules, authorization and
+    execution, evaluation labels/dataset, quality-gate thresholds, schema, migrations, seed
+    data. Approved deviation from the original row: branch `feature/p10-ui` (planned
+    `feature/p10-demo-ui`).
+
+Phase 6 module organization (corrective rewrite on `refactor/p6-orchestration`), all in
+`src/support_ops/agents/`:
+
+| Module | Question it answers | Responsibility |
+|---|---|---|
+| `contracts.py` | What are our contracts? | Strict typed boundaries between agents and orchestration: agent outputs, `StageRecord`, action/escalation/citation refs, `CustomerOperationResult` (shape and invariants only) |
+| `instructions.py` | What do the five agents know? | The five bounded instruction sets and their required boundary phrases; business rules stay out of prompts |
+| `definitions.py` | What agents, tools, and limits exist? | Five-agent topology: identity, instructions, output contract, permitted tools, turn limits, `OrchestrationLimits`, `validate_definitions` |
+| `runtime.py` | What does running an agent mean? | SDK-independent execution boundary: `AgentRuntime`, `StageRequest`, `StageRunResult`, `StageFailure` |
+| `sdk_runtime.py` | How does the Agents SDK implement that? | `AgentRuntime` on the OpenAI Agents SDK: reusable SDK agents, runner invocation, stable error mapping, SDK-observed model-request counts |
+| `model_provider.py` | How is Gemini/model infrastructure constructed? | The single provider-construction boundary: OpenAI-compatible Gemini client, chat model, embedding helpers, SDK provider configuration |
+| `tool_adapter.py` | How does the SDK reach the `ToolRegistry`? | SDK `FunctionTool` → stage tool context → `ToolRegistry`, with trusted agent binding and strict schemas; never calls services directly |
+| `run_scope.py` | What mutable state and safety constraints exist during one customer operation? | `OperationRunScope` (captured evidence, case/action binding, escalation provenance, named transitions), `StageToolContext` (budgets, per-stage lock, stage tool availability), `RunToolGuard` |
+| `decisions.py` | What deterministic decisions do we make? | Pure routing, parallel merge, same-stage evidence verification, and the single `decide_outcome` precedence; no model, tool, provider, or database I/O |
+| `rendering.py` | What does each agent and the customer see? | Minimized stage inputs and deterministic customer messages (the information-exposure boundary) |
+| `stages.py` | How does one stage execute? | `StageRunner`: agent stages with timeout and error mapping, deterministic ESCALATION and ACTION_STATUS_CHECK stages, `StageRecord` construction |
+| `assembly.py` | How does captured authoritative evidence become the final result? | `ActionRef`, `EscalationRef`, `PolicyCitation`, and `CustomerOperationResult` from captured evidence only |
+| `orchestrator.py` | What runs, and in what order? | The deterministic workflow: Triage, routing, concurrent Order/Policy, Resolution, conditional Action, outcome, assembly; never raises except `CancelledError` |
+
+The Phase 7 `LevelExecutor` reuses `StageRunner`, the stage-input builders, `decisions.py`, and
+`assembly.py`; Phase 6 never imports `support_ops.evals`.
 
 ### 22.2 Sub-steps for large phases
 
@@ -1353,15 +1622,12 @@ Run each sub-step in its own Copilot Agent session and its own PR into the phase
 |---|---|
 | 3a | `ActionAuthorizationService`, `ApprovalService`, approval API endpoints |
 | 3b | `ActionExecutionService`, provider simulation and fault injection, idempotency, reconciliation |
-| 6a | `AgentRuntime`, `openai_sdk_runtime.py`, provider-contract suite, basic tracing setup |
-| 6b | Triage, orchestrator, Order and Policy agents, `POST /chat`, minimal harness, ~20 L1/L2 cases |
-| 6c | Resolution and Action agents, `GET /cases/{id}`, end-to-end refund/return/approval flows |
-| 8a | Harness extension, `RunRecord` finalization, L3-L4 evaluators |
-| 8b | L5 + Safety evaluators, full datasets, dev/held-out split, reports |
+| 7a | Minimal harness, `RunRecord` finalization, L1-L2 routing and tool-selection evaluators, starter behavioral cases |
+| 7b | L3-L5 + Safety evaluators, full datasets, dev/held-out split, reports and baselines |
 
-Total: 12 phases, about 16 Copilot Agent sessions.
+Phase 6 is implemented as a single plan-reviewed session. Total: 12 phases, about 14 Copilot Agent sessions.
 
-Optional: if an earlier demo is preferred, build a thin tracking slice (Triage → Order Agent → `get_tracking_status`) right after Phase 2, then continue with Phase 3.
+Optional: if an earlier demo is preferred, build a thin tracking slice (Triage → Order Agent → `get_order`) right after Phase 2, then continue with Phase 3.
 
 ### 22.3 Per-phase workflow
 
