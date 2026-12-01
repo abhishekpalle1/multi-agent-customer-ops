@@ -20,7 +20,8 @@ import argparse
 import asyncio
 import hashlib
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -30,8 +31,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from support_ops.agents.model_provider import (
     ProviderConfigError,
-    build_gemini_client,
-    build_policy_embedding_provider,
+    open_gemini_client,
+    open_policy_embedding_providers,
 )
 from support_ops.config import (
     DatabaseConfigError,
@@ -44,6 +45,7 @@ from support_ops.config import (
 )
 from support_ops.db.session import create_db_engine
 from support_ops.rag.benchmark import (
+    BenchmarkReport,
     benchmark_artifact,
     format_report,
     require_policy_schema,
@@ -57,21 +59,22 @@ from support_ops.rag.config import (
     GEMINI_EMBEDDING_BATCH_SIZE,
     SELECTED_EMBEDDING_DIMENSION,
 )
-from support_ops.rag.contracts import PolicyQuery, RetrievalMethod
-from support_ops.rag.corpus import load_corpus
+from support_ops.rag.contracts import PolicyQuery, RetrievalMethod, RetrievalResult
+from support_ops.rag.corpus import PolicyCorpus, load_corpus
 from support_ops.rag.embeddings import EmbeddingError, EmbeddingProvider, FakeEmbeddingProvider
 from support_ops.rag.errors import PolicyCorpusError, PolicyRetrievalError
 from support_ops.rag.evaluation import (
     BENCHMARK_PATH,
     LIVE_GATE,
     OFFLINE_GATE,
+    EvalDataset,
     QualityGate,
     gate_failures,
     load_eval_dataset,
     validate_eval_dataset,
 )
-from support_ops.rag.ingestion import ingest_corpus
-from support_ops.rag.probe import format_probe, probe_embedding_contract
+from support_ops.rag.ingestion import IngestReport, ingest_corpus
+from support_ops.rag.probe import ProbeReport, format_probe, probe_embedding_contract
 from support_ops.rag.service import PolicyRetrievalService, read_only_snapshot
 
 
@@ -98,18 +101,36 @@ def describe_target(target: PolicyTarget, url: URL) -> str:
     return f"target={target.value} database={url.database or '?'} identity={identity}"
 
 
-def build_provider(
-    choice: EmbeddingChoice, dimension: int | None, settings: Settings
-) -> EmbeddingProvider:
-    if choice is EmbeddingChoice.FAKE:
-        return FakeEmbeddingProvider(dimension or FAKE_EMBEDDING_DIMENSION)
+def resolve_gemini_dimension(dimension: int | None) -> int:
     selected = dimension or SELECTED_EMBEDDING_DIMENSION
     if selected is None:
         raise PolicyRetrievalError(
             "No production embedding dimension is selected yet; pass --dimension or set "
             "SELECTED_EMBEDDING_DIMENSION after the approved live benchmark."
         )
-    return build_policy_embedding_provider(settings, dimension=selected)
+    return selected
+
+
+@asynccontextmanager
+async def open_provider(
+    choice: EmbeddingChoice, dimension: int | None, settings: Settings
+) -> AsyncIterator[EmbeddingProvider]:
+    """The selected embedding provider. A Gemini client it needs is created inside the
+    running event loop and closed, awaited, before this scope exits."""
+    if choice is EmbeddingChoice.FAKE:
+        yield FakeEmbeddingProvider(dimension or FAKE_EMBEDDING_DIMENSION)
+        return
+    selected = resolve_gemini_dimension(dimension)
+    async with open_policy_embedding_providers(settings, dimensions=[selected]) as providers:
+        yield providers[0]
+
+
+@asynccontextmanager
+async def _open_single(
+    choice: EmbeddingChoice, dimension: int | None, settings: Settings
+) -> AsyncIterator[list[EmbeddingProvider]]:
+    async with open_provider(choice, dimension, settings) as provider:
+        yield [provider]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -175,6 +196,17 @@ def _engine(target: PolicyTarget, settings: Settings) -> tuple[Engine, str]:
     return create_db_engine(url), describe_target(target, url)
 
 
+async def _ingest_corpus(
+    engine: Engine,
+    corpus: PolicyCorpus,
+    choice: EmbeddingChoice,
+    dimension: int | None,
+    settings: Settings,
+) -> IngestReport:
+    async with open_provider(choice, dimension, settings) as provider:
+        return await ingest_corpus(engine, corpus, provider)
+
+
 def _ingest(args: argparse.Namespace, settings: Settings) -> int:
     target = PolicyTarget(args.target)
     default = EmbeddingChoice.GEMINI if target is PolicyTarget.DEVELOPMENT else EmbeddingChoice.FAKE
@@ -184,14 +216,15 @@ def _ingest(args: argparse.Namespace, settings: Settings) -> int:
     if target is PolicyTarget.DEVELOPMENT and args.dimension is not None:
         raise PolicyRetrievalError("Development ingestion uses SELECTED_EMBEDDING_DIMENSION.")
     url = resolve_policy_target(target, settings)
-    provider = build_provider(choice, args.dimension, settings)
+    if choice is EmbeddingChoice.GEMINI:
+        resolve_gemini_dimension(args.dimension)
     corpus = load_corpus()
     print(f"Ingest policy corpus {corpus.fingerprint[:12]}: {describe_target(target, url)}")
     engine = create_db_engine(url)
     try:
         with engine.connect() as connection:
             require_policy_schema(connection)
-        report = asyncio.run(ingest_corpus(engine, corpus, provider))
+        report = asyncio.run(_ingest_corpus(engine, corpus, choice, args.dimension, settings))
     finally:
         engine.dispose()
     print(
@@ -201,6 +234,23 @@ def _ingest(args: argparse.Namespace, settings: Settings) -> int:
         f"{report.embedding_dimension}); verification passed."
     )
     return 0
+
+
+async def _retrieve_evidence(
+    engine: Engine,
+    query: PolicyQuery,
+    choice: EmbeddingChoice | None,
+    dimension: int | None,
+    settings: Settings,
+) -> RetrievalResult:
+    async with AsyncExitStack() as stack:
+        provider = (
+            None
+            if choice is None
+            else await stack.enter_async_context(open_provider(choice, dimension, settings))
+        )
+        service = PolicyRetrievalService(read_only_snapshot(engine), embedding_provider=provider)
+        return await service.retrieve(query)
 
 
 def _retrieve(args: argparse.Namespace, settings: Settings) -> int:
@@ -213,19 +263,18 @@ def _retrieve(args: argparse.Namespace, settings: Settings) -> int:
         section_id=args.section_id,
         method=method,
     )
-    provider: EmbeddingProvider | None = None
+    choice: EmbeddingChoice | None = None
     if query.method in {RetrievalMethod.VECTOR, RetrievalMethod.HYBRID}:
         default = (
             EmbeddingChoice.GEMINI if target is PolicyTarget.DEVELOPMENT else EmbeddingChoice.FAKE
         )
-        provider = build_provider(
-            EmbeddingChoice(args.embeddings or default), args.dimension, settings
-        )
+        choice = EmbeddingChoice(args.embeddings or default)
+        if choice is EmbeddingChoice.GEMINI:
+            resolve_gemini_dimension(args.dimension)
     engine, description = _engine(target, settings)
     print(f"Retrieve ({query.method.value}): {description}")
     try:
-        service = PolicyRetrievalService(read_only_snapshot(engine), embedding_provider=provider)
-        result = asyncio.run(service.retrieve(query))
+        result = asyncio.run(_retrieve_evidence(engine, query, choice, args.dimension, settings))
     finally:
         engine.dispose()
     print(
@@ -247,19 +296,41 @@ def _retrieve(args: argparse.Namespace, settings: Settings) -> int:
 def _eval(args: argparse.Namespace, settings: Settings) -> int:
     choice = EmbeddingChoice(args.embeddings)
     gate = OFFLINE_GATE if choice is EmbeddingChoice.FAKE else LIVE_GATE
-    provider = build_provider(choice, args.dimension, settings)
-    return _run_matrix([provider], gate, settings, write=False)
+    if choice is EmbeddingChoice.GEMINI:
+        resolve_gemini_dimension(args.dimension)
+    return _run_matrix(
+        lambda: _open_single(choice, args.dimension, settings), gate, settings, write=False
+    )
 
 
 def _benchmark(args: argparse.Namespace, settings: Settings) -> int:
-    providers: list[EmbeddingProvider] = [
-        build_policy_embedding_provider(settings, dimension=d) for d in CANDIDATE_DIMENSIONS
-    ]
-    return _run_matrix(providers, LIVE_GATE, settings, write=args.write)
+    return _run_matrix(
+        lambda: open_policy_embedding_providers(settings, dimensions=CANDIDATE_DIMENSIONS),
+        LIVE_GATE,
+        settings,
+        write=args.write,
+    )
+
+
+async def _benchmark_report(
+    engine: Engine,
+    corpus: PolicyCorpus,
+    dataset: EvalDataset,
+    dataset_sha: str,
+    open_providers: Callable[[], AbstractAsyncContextManager[Sequence[EmbeddingProvider]]],
+    gate: QualityGate,
+) -> tuple[BenchmarkReport, list[int]]:
+    async with open_providers() as providers:
+        report = await run_benchmark(engine, corpus, dataset, dataset_sha, providers, gate)
+        return report, [p.dimension for p in providers]
 
 
 def _run_matrix(
-    providers: Sequence[EmbeddingProvider], gate: QualityGate, settings: Settings, *, write: bool
+    open_providers: Callable[[], AbstractAsyncContextManager[Sequence[EmbeddingProvider]]],
+    gate: QualityGate,
+    settings: Settings,
+    *,
+    write: bool,
 ) -> int:
     corpus = load_corpus()
     dataset, dataset_sha = load_eval_dataset()
@@ -267,7 +338,9 @@ def _run_matrix(
     engine, description = _engine(PolicyTarget.TEST, settings)
     print(f"Evaluate (rolled back): {description}")
     try:
-        report = asyncio.run(run_benchmark(engine, corpus, dataset, dataset_sha, providers, gate))
+        report, dimensions = asyncio.run(
+            _benchmark_report(engine, corpus, dataset, dataset_sha, open_providers, gate)
+        )
     finally:
         engine.dispose()
     print(format_report(report))
@@ -278,26 +351,28 @@ def _run_matrix(
             benchmark_artifact(
                 report,
                 generated_on=datetime.now(UTC).date(),
-                candidate_dimensions=[p.dimension for p in providers],
+                candidate_dimensions=dimensions,
                 batch_size=GEMINI_EMBEDDING_BATCH_SIZE,
             ),
             BENCHMARK_PATH,
         )
         print(f"Wrote {BENCHMARK_PATH.relative_to(BENCHMARK_PATH.parents[2]).as_posix()}.")
-    if len(providers) == 1:
+    if len(dimensions) == 1:
         method = RetrievalMethod.HYBRID if gate is OFFLINE_GATE else RetrievalMethod.VECTOR
         targets = [r for r in report.results if r.method is method]
         return 1 if any(gate_failures(r, gate) for r in targets) else 0
     return 1 if report.selection.decision_required else 0
 
 
+async def _probe_contract(settings: Settings, model: str) -> ProbeReport:
+    async with open_gemini_client(settings) as client:
+        return await probe_embedding_contract(client, model, CANDIDATE_DIMENSIONS)
+
+
 def _probe(settings: Settings) -> int:
     if not settings.embedding_model:
         raise ProviderConfigError("EMBEDDING_MODEL is not set.")
-    client = build_gemini_client(settings)
-    report = asyncio.run(
-        probe_embedding_contract(client, settings.embedding_model, CANDIDATE_DIMENSIONS)
-    )
+    report = asyncio.run(_probe_contract(settings, settings.embedding_model))
     print(format_probe(report))
     return 0 if report.contract_holds else 1
 

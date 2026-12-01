@@ -1010,3 +1010,60 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   say the tool submits the proposal to the service, which persists and returns the decision;
   the agent never authorizes.
 - Docs-only; no code, dataset, or gate changes. `make check` not run.
+
+## Final cleanup: async-client lifecycle, README, rename (uncommitted)
+
+- **Root cause (confirmed from source).** Each live eval case runs under its own `asyncio.run`
+  and built an orchestrator whose `AsyncOpenAI` client was never closed (non-end-to-end cases
+  built a full orchestrator only to borrow its runtime). When the case's loop closed, the
+  openai `AsyncHttpxClientWrapper.__del__` later scheduled `aclose()` during garbage collection,
+  from a different loop, producing "Task exception was never retrieved / Event loop is closed".
+  The API composition created two clients (chat and embeddings) that the lifespan never closed.
+- **Ownership model.** The creator owns the client; cleanup is awaited on the same loop, once.
+  - `agents/model_provider.py`: new `open_chat_model` async context manager (closes an owned
+    client in `finally`, also if building the model fails; an injected client stays
+    caller-owned). `build_gemini_client` / `build_chat_model` remain; `ChatModel` alias added.
+  - `agents/orchestrator.py`: `build_customer_operation_orchestrator` now takes a `chat_model`
+    (no client creation); new `open_customer_operation_orchestrator` async context manager.
+  - `evals/runner.py`: `_run_case` enters the live orchestrator scope through an
+    `AsyncExitStack`, so the client closes inside the case coroutine before its loop exits; a
+    close failure becomes a harness-error record, not a swallowed exception.
+  - `api/composition.py` / `api/main.py`: one shared client for chat and embeddings, recorded in
+    `ApiRuntime.closers` (also when composition fails part-way) and awaited LIFO by
+    `ApiRuntime.aclose()` from the lifespan, before tracing and the engine shut down.
+  - `rag/cli.py` (follow-up, see below): every one-shot command now owns and closes its client.
+    Only the live/integration test modules still create unclosed clients.
+- **Tests added or updated, NOT run:** `tests/unit/agents/test_client_lifecycle.py` (new) and
+  `tests/unit/api/test_composition.py`. They use fake clients, no network.
+- **Branding.** Human-facing name `multi-agent-customer-ops` → `multi-agent-customer-support`
+  in `README.md`, `docs/architecture.md` (repository line and structure tree),
+  `.github/copilot-instructions.md`, `tasks.ps1`, and the `pyproject.toml` description. The
+  package `support_ops`, the distribution name `support-ops`, datasets, hashes, and this log's
+  historical entries are unchanged. The GitHub repository and local folder are not renamed.
+- **README** rewritten as a Phase 0 → Phase 10 narrative from `docs/architecture.md`, this log,
+  the current source, and saved reports.
+- No change to agents, prompts, the eight-tool catalog, budgets, `max_turns`, V1/V2/V3,
+  evaluators, authorization, execution, or thresholds. Gemini calls 0. **No tests, linters,
+  type checks, or other verification were run; CI must verify.** Not committed or pushed.
+
+### Follow-up: policy CLI and provider-module scopes
+
+- **`rag/cli.py` one-shot commands** (`ingest`, `retrieve`, `eval`, `probe`, `benchmark`) built
+  Gemini clients synchronously, outside the command's `asyncio.run`, and never closed them.
+  Each command now opens its provider scope inside its single `asyncio.run` coroutine, so the
+  client is closed (awaited, once, on success and on exceptions) before that loop exits.
+  `benchmark` opens one client shared by the three candidate dimensions. Missing-dimension
+  errors are still raised before any engine or client exists; a missing `GEMINI_API_KEY` now
+  surfaces from inside the scope (still a `ProviderConfigError`, reported as `error: ...`).
+- **`agents/model_provider.py`:** new `open_gemini_client` and `open_policy_embedding_providers`
+  async context managers; `open_chat_model` reuses the former; `create_embeddings` closes a
+  client it creates and leaves an injected one open.
+- **Tests added, NOT run:** `tests/unit/agents/test_client_lifecycle.py` gains provider-scope,
+  `create_embeddings`, and CLI cases (fake clients, no network or database), and its AST guard
+  no longer exempts `rag/cli.py` and also guards `build_policy_embedding_provider`.
+- **Remaining unclosed-client paths:** only the live/integration test modules
+  (`test_gemini_smoke.py`, `test_provider_contract.py`, `test_agents_live.py`,
+  `test_policy_embeddings_live.py`). `build_chat_model` and `build_policy_embedding_provider`
+  still build an unowned client when called without one; no production path does that.
+- No change to agents, prompts, tools, V3, budgets, eval behavior, or dependencies. Gemini calls
+  0; no verification run; not committed or pushed.

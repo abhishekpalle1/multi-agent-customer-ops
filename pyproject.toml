@@ -1,7 +1,7 @@
 [project]
 name = "support-ops"
 version = "0.1.0"
-description = "Policy-grounded multi-agent customer operations platform."
+description = "Governed multi-agent customer-support system with deterministic authorization, policy RAG, safe tool execution, evaluation, and observability."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

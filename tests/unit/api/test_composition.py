@@ -1,19 +1,24 @@
 """Production composition: fail-safe on incomplete config, no network, no shared run state."""
 
+import asyncio
 import logging
+from contextlib import nullcontext
 from datetime import timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 
 from support_ops.agents.orchestrator import CustomerOperationOrchestrator
 from support_ops.api import composition
 from support_ops.api.composition import (
+    ApiRuntime,
     CompositionError,
     OperationGate,
     build_clock,
     build_production_runtime,
 )
 from support_ops.api.errors import ApiError
+from support_ops.api.main import create_app
 from support_ops.config import Settings
 from support_ops.services.clock import AnchoredClock, SystemClock
 from support_ops.synthetic.dataset_config import SCENARIO_ANCHOR
@@ -70,6 +75,86 @@ def test_complete_configuration_composes_without_network(
     assert runtime.operation_timeout_seconds == 12
     assert len(engines) == 1
     assert SECRET_KEY not in repr(runtime)
+    # One client serves chat and embeddings, and the runtime owns closing it.
+    assert len(runtime.closers) == 1
+    asyncio.run(runtime.aclose())
+
+
+def test_failed_composition_still_hands_its_created_client_to_the_runtime_for_closing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(composition, "get_engine", lambda: object())
+    runtime = build_production_runtime(
+        _settings(
+            database_url="postgresql://user:pw@db.example.test:5432/app",
+            agent_model="configured-agent-model",
+            gemini_api_key=SECRET_KEY,
+        )
+    )
+
+    # EMBEDDING_MODEL is missing, so composition failed after the client was created.
+    assert runtime.ready is False
+    (close,) = runtime.closers
+    client = close.__self__  # type: ignore[attr-defined]
+    assert not client.is_closed()
+    asyncio.run(runtime.aclose())
+    assert client.is_closed()
+
+
+def test_runtime_closes_every_owned_resource_last_registered_first() -> None:
+    order: list[str] = []
+
+    def closer(name: str, *, fail: bool = False) -> composition.Closer:
+        async def close() -> None:
+            order.append(name)
+            if fail:
+                raise RuntimeError(name)
+
+        return close
+
+    runtime = ApiRuntime(
+        authenticator=None,
+        operations=None,
+        cases=None,
+        closers=(closer("first"), closer("second", fail=True), closer("third")),
+    )
+
+    with pytest.raises(RuntimeError, match="second"):
+        asyncio.run(runtime.aclose())
+
+    assert order == ["third", "second", "first"]
+
+
+def test_app_lifespan_awaits_runtime_close_once_on_the_serving_loop() -> None:
+    closed: list[bool] = []
+
+    async def close() -> None:
+        closed.append(asyncio.get_running_loop().is_running())
+        await asyncio.sleep(0)
+
+    runtime = ApiRuntime(authenticator=None, operations=None, cases=None, closers=(close,))
+    app = create_app(runtime_factory=lambda: nullcontext(runtime))
+
+    with TestClient(app) as client:
+        assert client.get("/health/live").status_code == 200
+        assert closed == []
+
+    assert closed == [True]
+
+
+def test_app_lifespan_closes_the_runtime_when_the_app_exits_through_an_exception() -> None:
+    closed: list[str] = []
+
+    async def close() -> None:
+        closed.append("closed")
+
+    runtime = ApiRuntime(authenticator=None, operations=None, cases=None, closers=(close,))
+    app = create_app(runtime_factory=lambda: nullcontext(runtime))
+
+    with pytest.raises(RuntimeError, match="shutdown requested"), TestClient(app):
+        raise RuntimeError("shutdown requested")
+
+    assert closed == ["closed"]
 
 
 def test_invalid_demo_auth_configuration_disables_authentication(

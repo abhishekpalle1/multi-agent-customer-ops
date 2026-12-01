@@ -2,7 +2,7 @@
 
 ## Master Architecture, Testing, Evaluation, and Delivery Specification
 
-**Repository:** `multi-agent-customer-ops`
+**Repository:** `multi-agent-customer-support` (named `multi-agent-customer-ops` until the final portfolio cleanup; the Python package stays `support_ops`)
 **Project type:** fictional e-commerce customer-operations platform
 **Goal:** demonstrate production-style multi-agent AI engineering, deterministic orchestration, policy RAG, transaction safety, human approval, CI evals, tracing, and online evaluation.
 **Portfolio subtitle:** Policy-grounded multi-agent orchestration for transaction-safe refunds, returns, replacements, cancellations, shipment support, and human escalation.
@@ -111,6 +111,7 @@ Implementation requirements:
 - Wrap the selected Gemini model with `OpenAIChatCompletionsModel` or a small custom `ModelProvider` used by `Runner.run(..., run_config=...)`.
 - Do not add LiteLLM unless a later compatibility gap justifies it.
 - Centralize `AsyncOpenAI`, `OpenAIChatCompletionsModel`, and model-provider construction in `model_provider.py`; individual agent modules must not create provider clients directly.
+- The component that creates an async provider client owns its lifecycle: it closes the client with an awaited `client.close()` on the event loop that used it, exactly once, never through garbage collection or `__del__`. An evaluation case coroutine owns its client through `open_customer_operation_orchestrator` (an async context manager built on `model_provider.open_chat_model`) and closes it before that case's `asyncio.run` loop exits; API composition owns one process-lifetime client that the FastAPI lifespan closes on shutdown (`ApiRuntime.aclose`); each one-shot `python -m support_ops.rag` command opens its client inside its single `asyncio.run` through `model_provider.open_gemini_client` / `open_policy_embedding_providers` and closes it before that loop exits. An injected client stays owned by its caller. The live/integration test modules are not yet covered by this rule.
 - Keep the application dependent on `AgentRuntime`, so the framework/model adapter can be replaced without rewriting orchestration, services, tools, or evals.
 - Load API keys from environment variables or GitHub Actions secrets; never commit credentials.
 - Treat the OpenAI-compatibility layer as provider-specific: do not assume every OpenAI-only feature or setting is supported by Gemini.
@@ -851,7 +852,7 @@ SUCCEEDED or FAILED
 ## 9. Repository Structure
 
 ```text
-multi-agent-customer-ops/
+multi-agent-customer-support/
 ├── README.md
 ├── pyproject.toml
 ├── uv.lock

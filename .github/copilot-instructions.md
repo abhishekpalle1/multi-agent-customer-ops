@@ -1,4 +1,4 @@
-# Repository instructions: multi-agent-customer-ops
+# Repository instructions: multi-agent-customer-support
 
 Source of truth: `docs/architecture.md`. Progress log: `docs/progress.md`.
 Read both before any task. If a request conflicts with architecture.md, stop and ask.
