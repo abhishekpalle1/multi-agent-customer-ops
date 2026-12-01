@@ -425,7 +425,8 @@ def test_cli_probe_closes_its_client_before_its_loop_exits(
     assert created[0].close_calls == 1
     assert created[0].finished is True
     assert created[0].loop_running_at_close is True
-    assert created[0].loop is not None and created[0].loop.is_closed()
+    assert created[0].loop is not None
+    assert created[0].loop.is_closed()
 
 
 def test_cli_ingest_closes_its_client_when_ingestion_fails(
