@@ -1,14 +1,16 @@
 """Run scope: the mutable state and safety constraints of one customer operation.
 
 The controlled mutation boundary for a single orchestrated operation: captured tool
-evidence, case and action binding, escalation provenance, tool budgets, and the run-level
-guard on writes and execution. State comes only from successful ``ToolRegistry`` results or
-deterministic services, and changes only through this module's named transitions.
+evidence, case and action binding, escalation provenance, tool budgets, stage tool
+availability, and the run-level guard on writes and execution. State comes only from
+successful ``ToolRegistry`` results or deterministic services, and changes only through this
+module's named transitions.
 """
 
 import asyncio
 import dataclasses
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -56,6 +58,32 @@ _ABORT_TOOL_RESPONSE: Final = json.dumps(
     sort_keys=True,
     separators=(",", ":"),
 )
+
+# Stage tool availability: a successful call retires the tools whose further use cannot add
+# evidence to the stage's result. ``OrderAgentResult`` describes one order, so one successful
+# ``get_order`` ends Order tool use and discovery runs at most once. Transient failures retire
+# nothing, so bounded recovery stays possible. Agents without an entry keep every tool.
+_RETIRED_AFTER_SUCCESS: Final[Mapping[AgentName, Mapping[str, frozenset[str]]]] = {
+    AgentName.ORDER_AGENT: {
+        ToolName.LIST_CUSTOMER_ORDERS.value: frozenset({ToolName.LIST_CUSTOMER_ORDERS.value}),
+        ToolName.GET_ORDER.value: frozenset(
+            {ToolName.GET_ORDER.value, ToolName.LIST_CUSTOMER_ORDERS.value}
+        ),
+    },
+}
+
+# A definitive answer retires tools too: a ``get_order`` miss (missing and not-owned orders are
+# the same ``not_found``) must end in NOT_FOUND, never in an answer about another order.
+# Transient errors (``unavailable``, ``internal_error``, ...) are absent and retire nothing.
+_RETIRED_AFTER_ERROR: Final[
+    Mapping[AgentName, Mapping[tuple[str, ToolErrorCode], frozenset[str]]]
+] = {
+    AgentName.ORDER_AGENT: {
+        (ToolName.GET_ORDER.value, ToolErrorCode.NOT_FOUND): frozenset(
+            {ToolName.GET_ORDER.value, ToolName.LIST_CUSTOMER_ORDERS.value}
+        ),
+    },
+}
 
 
 @dataclass(slots=True)
@@ -242,7 +270,8 @@ class OperationRunScope:
 @dataclass(slots=True)
 class StageToolContext:
     """SDK run context for one agent stage. Tool calls of the stage are serialized through
-    ``invoke_tool``, which enforces budgets before anything reaches the registry."""
+    ``invoke_tool``, which enforces budgets before anything reaches the registry. Tool
+    availability for the stage's next model turn is decided by ``tool_enabled``."""
 
     scope: OperationRunScope
     stage: StageName
@@ -251,7 +280,12 @@ class StageToolContext:
     abort_code: RunErrorCode | None = None
     admitted_calls: int = 0
     budget_refusals: int = 0
+    retired_tools: set[str] = field(default_factory=set)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def tool_enabled(self, tool_name: str) -> bool:
+        """Whether ``tool_name`` is offered to the model on this stage's next turn."""
+        return tool_name not in self.retired_tools
 
     async def invoke_tool(
         self,
@@ -292,7 +326,16 @@ class StageToolContext:
             except json.JSONDecodeError:
                 raw_payload = raw
             self.scope.capture(stage=self.stage, result=result, raw_arguments=raw_payload)
+            self.retired_tools.update(_retired_by(self.agent, tool_name, result))
             return serialize_tool_result(result)
+
+
+def _retired_by(agent: AgentName, tool_name: str, result: ToolResult) -> frozenset[str]:
+    if result.status is ToolResultStatus.OK:
+        return _RETIRED_AFTER_SUCCESS.get(agent, {}).get(tool_name, frozenset())
+    if result.error is None:
+        return frozenset()
+    return _RETIRED_AFTER_ERROR.get(agent, {}).get((tool_name, result.error.code), frozenset())
 
 
 class RunToolGuard(ToolInvocationGuard):

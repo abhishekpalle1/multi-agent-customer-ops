@@ -39,7 +39,7 @@ from support_ops.rag.documents import RuleSectionId
 
 class ListCustomerOrdersInput(DomainModel):
     status: OrderStatus | None = None
-    limit: int = Field(default=10, ge=1, le=20)
+    limit: int = Field(default=20, ge=1, le=20)
 
 
 class OrderSummary(DomainModel):
@@ -51,6 +51,9 @@ class OrderSummary(DomainModel):
     amount_paid: Decimal
     line_count: int
     shipment_status: ShipmentStatus | None
+    product_names: tuple[str, ...]
+    """Distinct product names in line order. Names only: item IDs, prices, and quantities
+    come only from ``get_order``."""
 
 
 class CustomerOrderList(DomainModel):

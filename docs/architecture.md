@@ -257,7 +257,11 @@ Tools:
 
 `get_order` returns one structured order aggregate: order, items, payment, shipment/tracking, refund history, and return state. Payment, tracking, and return facts are owned by deterministic services; the tool only exposes them.
 
+`list_customer_orders` returns order summaries (newest first, default and maximum 20, with a `truncated` flag). Each summary carries the order's distinct `product_names` in line order, so a product-described request ("my kettle order") can be matched from the list alone: a match is unique only if exactly one listed order contains the product and the list is not truncated; otherwise the agent asks for clarification. Summaries never carry item IDs, prices, or quantities; those come only from `get_order`, which every RESOLVED answer still requires.
+
 Every lookup is scoped to the authenticated customer supplied through trusted session context. The LLM cannot invent `customer_id`.
+
+Tool availability within the Order stage is decided deterministically, per stage, by the stage tool context (`StageToolContext.tool_enabled`, read by the SDK before every model turn). A successful `list_customer_orders` retires `list_customer_orders`; a successful `get_order` retires both Order tools, so the next turn offers no tools and must return the structured `OrderAgentResult`. A `get_order` that returns `not_found` (a missing order and another customer's order are the same `not_found`) also retires both Order tools, so the answer is NOT_FOUND and never facts about an order the customer did not name. Transient errors (`unavailable`, `internal_error`, and the rest) retire nothing, so bounded recovery remains possible. Stage tool budgets and `max_turns` are unchanged and still bound every stage. Other agents' tools are not affected.
 
 ### 4.3 Policy Agent
 
@@ -625,7 +629,7 @@ The LLM-facing catalog contains **9 unique tools** across the four tool-bearing 
 
 | Tool | Agent | Purpose | Class |
 |---|---|---|---|
-| `list_customer_orders` | Order | Find orders for the authenticated customer | READ |
+| `list_customer_orders` | Order | Find orders for the authenticated customer; each summary lists its product names | READ |
 | `get_order` | Order | Retrieve the order aggregate: order, items, payment, shipment/tracking, refund history, and return state | READ |
 | `search_policy` | Policy | Search the active policy corpus via `PolicyRetrievalService`; return cited `PolicyEvidence` | READ |
 | `retrieve_policy_section` | Policy | Retrieve an exact cited section | READ |
@@ -1548,7 +1552,7 @@ Phase 6 module organization (corrective rewrite on `refactor/p6-orchestration`),
 | `sdk_runtime.py` | How does the Agents SDK implement that? | `AgentRuntime` on the OpenAI Agents SDK: reusable SDK agents, runner invocation, stable error mapping, SDK-observed model-request counts |
 | `model_provider.py` | How is Gemini/model infrastructure constructed? | The single provider-construction boundary: OpenAI-compatible Gemini client, chat model, embedding helpers, SDK provider configuration |
 | `tool_adapter.py` | How does the SDK reach the `ToolRegistry`? | SDK `FunctionTool` → stage tool context → `ToolRegistry`, with trusted agent binding and strict schemas; never calls services directly |
-| `run_scope.py` | What mutable state and safety constraints exist during one customer operation? | `OperationRunScope` (captured evidence, case/action binding, escalation provenance, named transitions), `StageToolContext` (budgets, per-stage lock), `RunToolGuard` |
+| `run_scope.py` | What mutable state and safety constraints exist during one customer operation? | `OperationRunScope` (captured evidence, case/action binding, escalation provenance, named transitions), `StageToolContext` (budgets, per-stage lock, stage tool availability), `RunToolGuard` |
 | `decisions.py` | What deterministic decisions do we make? | Pure routing, parallel merge, same-stage evidence verification, and the single `decide_outcome` precedence; no model, tool, provider, or database I/O |
 | `rendering.py` | What does each agent and the customer see? | Minimized stage inputs and deterministic customer messages (the information-exposure boundary) |
 | `stages.py` | How does one stage execute? | `StageRunner`: agent stages with timeout and error mapping, deterministic ESCALATION and ACTION_STATUS_CHECK stages, `StageRecord` construction |

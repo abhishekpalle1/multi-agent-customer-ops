@@ -80,7 +80,16 @@ def build_tool_registry() -> ToolRegistry:
     specs = (
         ToolSpec(
             name=ToolName.LIST_CUSTOMER_ORDERS,
-            description="List recent orders for the authenticated customer.",
+            description=(
+                "Discovery tool: list recent orders for the authenticated customer when the "
+                "requested order's identity is unknown. Do not use it when an explicit order ID "
+                "is already known. Each order lists its product_names. For a request that "
+                "describes a product, call it once with no status filter and limit 20. A match "
+                "is unique only if exactly one listed order contains that product and truncated "
+                "is false. If the list does not uniquely identify the intended order, "
+                "return needs_clarification; do not inspect candidate orders one by one to "
+                "guess the customer's intent."
+            ),
             tool_class=ToolClass.READ,
             side_effect=SideEffect.NONE,
             allowed_agents=(AgentName.ORDER_AGENT,),
@@ -96,8 +105,11 @@ def build_tool_registry() -> ToolRegistry:
         ToolSpec(
             name=ToolName.GET_ORDER,
             description=(
-                "Get a customer-owned order aggregate including shipment, payment, refunds, "
-                "returns, and replacements."
+                "Authoritative lookup of one customer-owned order by its known order ID: the "
+                "order aggregate including items, shipment, payment, refunds, returns, and "
+                "replacements. One successful lookup per order is sufficient for this "
+                "operation; use the returned aggregate to produce your OrderAgentResult. "
+                "Repeating the same successful lookup adds no information."
             ),
             tool_class=ToolClass.READ,
             side_effect=SideEffect.NONE,
@@ -282,6 +294,7 @@ async def _list_customer_orders(
                 amount_paid=row.amount_paid,
                 line_count=row.line_count,
                 shipment_status=row.shipment_status,
+                product_names=row.product_names,
             )
             for row in selected
         ),

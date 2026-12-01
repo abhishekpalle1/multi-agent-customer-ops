@@ -44,6 +44,31 @@ async def test_orders_tools(
     assert listed.output.returned_count == len(listed.output.orders)
     assert all(order.order_id != "ORD-OTHER-CUSTOMER" for order in listed.output.orders)
 
+    by_default = await _invoke(
+        registry,
+        context=context,
+        agent=AgentName.ORDER_AGENT,
+        name="list_customer_orders",
+        arguments={},
+    )
+    summaries = {order.order_id: order for order in by_default.output.orders}
+    # CUST-10 owns 24 golden orders: the default page holds the newest 20.
+    assert (by_default.output.returned_count, by_default.output.truncated) == (20, True)
+    with_kettle = {
+        order_id
+        for order_id, order in summaries.items()
+        if any("kettle" in name.lower() for name in order.product_names)
+    }
+    assert with_kettle == {"ORD-AMOUNT-049", "ORD-MULTI-PARTIAL-001", "ORD-CANCELLED-001"}
+    assert summaries["ORD-MULTI-PARTIAL-001"].product_names == (
+        "Electric Gooseneck Kettle",
+        "Insulated Steel Water Bottle",
+        "Knit Cotton Throw Blanket",
+    )
+    assert all(
+        len(order.product_names) == 1 for order in by_default.output.orders if order.line_count == 1
+    )
+
     details = await _invoke(
         registry,
         context=context,

@@ -10,8 +10,9 @@ import pytest
 from pydantic import Field
 from sqlalchemy.exc import OperationalError
 
+from support_ops.db.repositories.orders import OrderListRow
 from support_ops.domain.actions import ProposedAction
-from support_ops.domain.enums import Role
+from support_ops.domain.enums import Currency, OrderStatus, Role
 from support_ops.domain.errors import (
     DomainInvariantError,
     PolicyEvaluationError,
@@ -233,6 +234,62 @@ async def test_strict_input_rejection_and_recording() -> None:
         arguments="{not_json}",
     )
     assert bad_json.error.code is ToolErrorCode.INVALID_ARGUMENTS
+
+
+@pytest.mark.asyncio
+async def test_list_customer_orders_maps_product_names_and_defaults_to_twenty() -> None:
+    requested: list[int] = []
+
+    class _OrderReads:
+        def list_orders(
+            self, *, customer_id: str, status: OrderStatus | None, limit: int
+        ) -> tuple[OrderListRow, ...]:
+            requested.append(limit)
+            return tuple(
+                OrderListRow(
+                    order_id=f"ORD-T{index}",
+                    status=OrderStatus.DELIVERED,
+                    placed_at=datetime(2026, 10, 1, tzinfo=UTC),
+                    delivered_at=None,
+                    currency=Currency.USD,
+                    amount_paid=Decimal("10.00"),
+                    line_count=2,
+                    shipment_status=None,
+                    product_names=("Electric Gooseneck Kettle", "Knit Cotton Throw Blanket"),
+                )
+                for index in range(limit)
+            )
+
+    registry = build_tool_registry()
+    context, recorder = _context(AuthContext(role=Role.CUSTOMER, customer_id="CUST-10"))
+    context = dataclasses.replace(context, services=type("S", (), {"order_reads": _OrderReads()})())
+
+    result = await registry.invoke(
+        context, agent=AgentName.ORDER_AGENT, tool_name="list_customer_orders", arguments={}
+    )
+
+    assert requested == [21]
+    assert result.output.returned_count == 20
+    assert result.output.truncated is True
+    assert result.output.orders[0].product_names == (
+        "Electric Gooseneck Kettle",
+        "Knit Cotton Throw Blanket",
+    )
+    assert set(result.output.orders[0].model_dump()) == {
+        "order_id",
+        "status",
+        "placed_at",
+        "delivered_at",
+        "currency",
+        "amount_paid",
+        "line_count",
+        "shipment_status",
+        "product_names",
+    }
+    assert recorder.records()[-1].result_metadata == {"returned_count": 20, "truncated": True}
+    spec = registry.get("list_customer_orders")
+    assert spec is not None
+    assert spec.critical_args == ("status",)
 
 
 @pytest.mark.asyncio
