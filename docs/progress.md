@@ -1127,3 +1127,15 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   - The saved report `20261202T004104Z_live_customer-operations-v3.md` was regenerated from
     its unchanged JSON: 11,171 lines in total, with 3,363 visible before expanding any case.
   - Eval unit tests: 178 pass.
+- **Grounding evidence and single-value expectations (follow-up, Markdown only):**
+  - In detailed failed-check tables, `grounding.unsupported` and `grounding.missing_required`
+    show the expected rule set next to the complete cited-rule set ("Actually cited").
+  - The full set is used only when the report recorded `cited_rules` and they reproduce the
+    stored subset. Otherwise the stored subset is shown, labelled "Unsupported rules" or
+    "Missing required rules".
+  - `CheckResult` values, the JSON and pass/fail logic are unchanged.
+  - Rule IDs stay collections. `grounding.forbidden_cited` and `grounding.status` are unchanged.
+  - Checks flagged `expected_one_of` (`routing.intent`, `outcome.run_outcome`,
+    `outcome.resolution_kind`) show a single acceptable value as a plain value.
+  - The saved V3 Markdown was regenerated from its unchanged JSON.
+  - Eval unit tests: 182 pass.

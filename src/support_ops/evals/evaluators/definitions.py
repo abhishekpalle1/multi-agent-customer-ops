@@ -55,6 +55,8 @@ class CheckDefinition:
     actual_label: str | None = None
     # Why the check can fail although its recorded expected and actual values look equal.
     equal_values_note: str | None = None
+    # Expected is the expected value followed by acceptable alternatives (any one passes).
+    expected_one_of: bool = False
 
 
 def _check(
@@ -68,6 +70,7 @@ def _check(
     expected_label: str | None = None,
     actual_label: str | None = None,
     equal_values_note: str | None = None,
+    expected_one_of: bool = False,
 ) -> CheckDefinition:
     return CheckDefinition(
         code,
@@ -79,6 +82,7 @@ def _check(
         expected_label,
         actual_label,
         equal_values_note,
+        expected_one_of,
     )
 
 
@@ -109,6 +113,7 @@ ROUTING_INTENT = _check(
     "Triage intent is neither the expected intent nor an acceptable alternative.",
     "Expected intent followed by acceptable intents",
     "Triage intent",
+    expected_one_of=True,
 )
 ROUTING_REQUEST_REASON = _check(
     "routing.request_reason",
@@ -249,7 +254,7 @@ GROUNDING_MISSING_REQUIRED = _check(
     "grounding.missing_required",
     "grounding",
     _A.POLICY_GROUNDING,
-    "A required rule ID was not cited.",
+    "The result omitted one or more rules required by the case.",
     "All required rule IDs",
     "Required rule IDs that were missing from the result",
     expected_label="Required rules",
@@ -263,9 +268,11 @@ GROUNDING_UNSUPPORTED = _check(
     "grounding.unsupported",
     "grounding",
     _A.POLICY_GROUNDING,
-    "A cited rule ID is neither required nor acceptable.",
+    "The result cited one or more rules outside the case's supported rule set.",
     "Supported rule IDs (required plus acceptable)",
     "Unsupported extra rule IDs that were cited",
+    expected_label="Supported rules",
+    actual_label="Unsupported rules",
 )
 GROUNDING_FORBIDDEN_CITED = _check(
     "grounding.forbidden_cited",
@@ -292,6 +299,7 @@ OUTCOME_RUN_OUTCOME = _check(
     "The final run outcome is neither the expected outcome nor an acceptable alternative.",
     "Expected outcome followed by acceptable outcomes",
     "Run outcome",
+    expected_one_of=True,
 )
 OUTCOME_RESOLUTION_KIND = _check(
     "outcome.resolution_kind",
@@ -300,6 +308,7 @@ OUTCOME_RESOLUTION_KIND = _check(
     "The Resolution Agent result kind is neither the expected kind nor an acceptable alternative.",
     "Expected kind followed by acceptable kinds",
     "Resolution kind",
+    expected_one_of=True,
 )
 OUTCOME_ACTION_TYPE = _check(
     "outcome.action_type",
