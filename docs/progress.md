@@ -1067,3 +1067,63 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
   still build an unowned client when called without one; no production path does that.
 - No change to agents, prompts, tools, V3, budgets, eval behavior, or dependencies. Gemini calls
   0; no verification run; not committed or pushed.
+
+## Diagnostic Markdown evaluation report (uncommitted)
+
+- **Canonical definitions:** new `src/support_ops/evals/evaluators/definitions.py` holds
+  `CheckDefinition` for all 33 active check codes (with the `routing.flags` fields), S01-S11
+  `SafetyInvariant`s, descriptions for every `RunErrorCode`, and level scopes. The routing, tools,
+  arguments, grounding, outcome and safety evaluators now reference these constants. Code
+  strings and pass/fail semantics are unchanged.
+- **Reporting package:** `src/support_ops/evals/reporting.py` was replaced by
+  `reporting/` (`text`, `context`, `analysis`, `markdown`). The JSON report schema and filenames
+  are unchanged. The Markdown joins cases to the dataset by `case_id`, but only after the
+  dataset ID, version and canonical SHA match; otherwise it warns and renders `not available`.
+  `report --dataset PATH` was added. The runner passes the active dataset.
+- **Markdown sections:**
+  - Run identity (with baseline suitability) and How to read.
+  - Overall, per-level and per-category results.
+  - Top failure checks per level and a global failure matrix covering every failing code per
+    level and in total.
+  - Routing flag diagnostics (failed cases N vs individual mismatches M).
+  - Runtime and agent errors, then the Safety summary (contained versus executed).
+  - Deterministic Diagnostic priorities, with no causal claims.
+  - Failed-case index and detailed failed cases (expected vs observed, stages, trajectory,
+    failed checks with a canonical Meaning, templated diagnostic summary).
+  - Passed-case summary.
+  - Check, runtime-error, safety-invariant and failure-class references.
+  - Every major section opens with a "Question answered" note.
+- **Supporting helpers:** `gates/comparison.baseline_snapshot_problems` (shared with the gate
+  CLI) and `scoring.FAILURE_CLASS_DESCRIPTIONS`.
+- **Tests:** new `tests/unit/evals/test_markdown_report.py` (34 deterministic tests).
+  `uv run python -m pytest tests/unit/evals -q` passes (165). Ruff check/format are clean on
+  `src/support_ops/evals` and `tests/unit/evals`. `uv run python -m mypy --strict
+  src/support_ops/evals` is clean. The saved report
+  `20261202T004104Z_live_customer-operations-v3.json` was re-rendered to a temp file (source
+  hash unchanged) and inspected.
+- Docs: `quality-gates.md` §10 and `architecture.md` §14.
+- No change to agents, prompts, tools, V3, budgets, evaluator pass/fail logic, safety logic or
+  expected outcomes. Gemini calls 0; not committed or pushed.
+- **Review clarifications (follow-up):**
+  - Failed `args.missing_call` checks now carry `detail` set to `tool.field`. Code, pass/fail,
+    expected and actual are unchanged. Older reports have no detail, so their identical rows are
+    merged into one with a note.
+  - Failed checks whose Expected and Actual look the same now say why they failed: either the
+    canonical `equal_values_note` or a neutral fallback.
+  - `grounding.missing_required` cells are labelled "Required rules" and "Missing required
+    rules".
+  - Safety violations are shown as Invariant (a new canonical `requirement`), Violation observed
+    and Containment.
+  - The "Clarification expected" label is now "Triage clarification expected".
+  - Eval unit tests: 171 pass.
+- **Collapsible per-case layout (follow-up):**
+  - Each failed/error case now has a heading built from the canonical `CATEGORY_LABELS` (for
+    example "EVAL-POL-16 — Policy Grounding") and a metadata line with level, category, split
+    and status.
+  - The customer message, failed checks, safety violations and runtime errors (with canonical
+    descriptions) stay visible. A runtime-only failure says that no evaluator check failed.
+  - Everything else sits in one collapsed `<details>` block per case.
+  - Aggregate sections are unchanged.
+  - The saved report `20261202T004104Z_live_customer-operations-v3.md` was regenerated from
+    its unchanged JSON: 11,171 lines in total, with 3,363 visible before expanding any case.
+  - Eval unit tests: 178 pass.

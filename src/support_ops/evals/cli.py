@@ -51,6 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report")
     report.add_argument("--input", type=Path, required=True)
     report.add_argument("--include-text", action="store_true")
+    report.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="dataset to restore case metadata from (must match the report's dataset SHA-256); "
+        "defaults to data/evals/<dataset_version>.json",
+    )
     add_gate_commands(sub)
     return parser
 
@@ -141,6 +148,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         from support_ops.evals.contracts import EvaluationRunResult
 
         result = EvaluationRunResult.model_validate_json(args.input.read_text(encoding="utf-8"))
-        print(render_markdown(result, include_text=args.include_text))
+        print(render_markdown(result, include_text=args.include_text, dataset_path=args.dataset))
         return 0
     return 1

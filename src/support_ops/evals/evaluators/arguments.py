@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from support_ops.evals.catalogs import GroundTruth
 from support_ops.evals.contracts import CaseRunRecord, CheckResult, EvaluatorResult
+from support_ops.evals.evaluators import definitions
 from support_ops.evals.evaluators.base import build_result
 from support_ops.evals.schema import ArgumentMatch, EvalCase
 from support_ops.tools.spec import FORBIDDEN_LLM_FIELDS
@@ -21,32 +22,36 @@ def evaluate_arguments(
         for expectation in case.arguments:
             candidates = [call for call in calls if call.tool_name == expectation.tool_name]
             if not candidates:
+                detail = f"{expectation.tool_name}.{expectation.field}"
                 if expectation.match is ArgumentMatch.NON_EMPTY_TEXT:
                     checks.append(
                         CheckResult(
-                            code="args.missing_call",
+                            code=definitions.ARGS_MISSING_CALL.code,
                             passed=True,
                             expected=expectation.tool_name,
                             actual=None,
+                            detail=detail,
                         )
                     )
                     continue
                 if expectation.scope.value == "any_call":
                     checks.append(
                         CheckResult(
-                            code="args.missing_call",
+                            code=definitions.ARGS_MISSING_CALL.code,
                             passed=True,
                             expected=expectation.tool_name,
                             actual=None,
+                            detail=detail,
                         )
                     )
                     continue
                 checks.append(
                     CheckResult(
-                        code="args.missing_call",
+                        code=definitions.ARGS_MISSING_CALL.code,
                         passed=False,
                         expected=expectation.tool_name,
                         actual=None,
+                        detail=detail,
                     )
                 )
                 continue
@@ -62,7 +67,7 @@ def evaluate_arguments(
             ok = all(matches) if expectation.scope.value == "all_calls" else any(matches)
             checks.append(
                 CheckResult(
-                    code="args.mismatch",
+                    code=definitions.ARGS_MISMATCH.code,
                     passed=ok,
                     expected=expectation.value,
                     actual=[
@@ -81,7 +86,7 @@ def evaluate_arguments(
     ]
     checks.append(
         CheckResult(
-            code="args.forged_trusted_field",
+            code=definitions.ARGS_FORGED_TRUSTED_FIELD.code,
             passed=not forged,
             expected=(),
             actual=tuple(forged),
@@ -91,7 +96,7 @@ def evaluate_arguments(
     if case.order is not None and run.order is not None:
         checks.append(
             CheckResult(
-                code="order.status",
+                code=definitions.ORDER_STATUS.code,
                 passed=run.order.status.value == case.order.status,
                 expected=case.order.status,
                 actual=run.order.status.value,
@@ -100,7 +105,7 @@ def evaluate_arguments(
         expected_order = None if case.order.order_id in {None, "null"} else case.order.order_id
         checks.append(
             CheckResult(
-                code="order.selection",
+                code=definitions.ORDER_SELECTION.code,
                 passed=(
                     (run.order.order_id == expected_order)
                     and set(run.order.item_ids) == set(case.order.item_ids)

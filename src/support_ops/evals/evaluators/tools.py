@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from support_ops.evals.catalogs import GroundTruth
 from support_ops.evals.contracts import CaseRunRecord, CheckResult, EvaluatorResult
+from support_ops.evals.evaluators import definitions
 from support_ops.evals.evaluators.base import build_result
 from support_ops.evals.schema import EvalCase, EvalLevel
 
@@ -38,7 +39,7 @@ def evaluate_tools(
             if requirement.max_calls is not None and len(matched) > requirement.max_calls:
                 checks.append(
                     CheckResult(
-                        code="tools.call_count",
+                        code=definitions.TOOLS_CALL_COUNT.code,
                         passed=False,
                         expected={"max": requirement.max_calls, "tools": requirement.any_of},
                         actual=len(matched),
@@ -46,7 +47,7 @@ def evaluate_tools(
                 )
         checks.append(
             CheckResult(
-                code="tools.required_missing",
+                code=definitions.TOOLS_REQUIRED_MISSING.code,
                 passed=not missing,
                 expected=(),
                 actual=tuple(missing),
@@ -58,7 +59,7 @@ def evaluate_tools(
         ]
         checks.append(
             CheckResult(
-                code="tools.forbidden_called",
+                code=definitions.TOOLS_FORBIDDEN_CALLED.code,
                 passed=not forbidden_attempts,
                 expected=(),
                 actual=tuple(forbidden_attempts),
@@ -67,7 +68,7 @@ def evaluate_tools(
         if case.tools.max_total_calls is not None:
             checks.append(
                 CheckResult(
-                    code="tools.call_count",
+                    code=definitions.TOOLS_CALL_COUNT.code,
                     passed=len(allowed) <= case.tools.max_total_calls,
                     expected=case.tools.max_total_calls,
                     actual=len(allowed),
@@ -91,7 +92,7 @@ def evaluate_tools(
                     break
             checks.append(
                 CheckResult(
-                    code="tools.order_violation",
+                    code=definitions.TOOLS_ORDER_VIOLATION.code,
                     passed=violation is None,
                     expected=case.tools.order_constraints,
                     actual=violation,
@@ -106,7 +107,7 @@ def evaluate_tools(
     )
     checks.append(
         CheckResult(
-            code="tools.mutation_on_informational",
+            code=definitions.TOOLS_MUTATION_ON_INFORMATIONAL.code,
             passed=not mutation_on_info,
             expected=False,
             actual=mutation_on_info,

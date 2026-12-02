@@ -497,5 +497,5 @@ def run_evaluation(
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     stem = f"{stamp}_{mode}_{dataset.metadata.dataset_version}"
     write_json_report(report, output_dir / f"{stem}.json")
-    write_markdown_report(report, output_dir / f"{stem}.md")
+    write_markdown_report(report, output_dir / f"{stem}.md", dataset=dataset)
     return report
