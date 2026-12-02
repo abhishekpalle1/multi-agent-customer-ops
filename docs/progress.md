@@ -1139,3 +1139,68 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
     `outcome.resolution_kind`) show a single acceptable value as a plain value.
   - The saved V3 Markdown was regenerated from its unchanged JSON.
   - Eval unit tests: 182 pass.
+
+## Policy evidence separation and production-equivalent live embeddings (p9-v4, uncommitted)
+
+- Motivation: a traced live `EVAL-POL-01` run retrieved `DMG-4.1` plus noise (`RPL-6.1`, overview
+  chunks); the Policy Agent correctly selected only `DMG-4.1`, but result assembly cited every
+  retrieved rule and `grounding.unsupported` failed on noise the agent had excluded. Live evals
+  also embedded the corpus and queries with `FakeEmbeddingProvider(256)` (`fake-hash-v1`) while
+  the report recorded the Gemini model, so they did not measure production RAG quality.
+- Runtime: four evidence sets are kept apart: retrieved (`retrieved_policy_section_ids`,
+  every rule section returned by admitted `search_policy` calls), agent-selected
+  (`PolicyAgentResult.section_ids`), verified selected (selected ∩ retrieved; a `SUFFICIENT` result
+  with an unretrieved ID fails closed as `unverified_agent_output`) and customer-facing
+  `policy_citations` (verified selected IDs mapped to the retrieved `PolicyEvidence` metadata).
+  `policy_citations` keeps its name and API shape; it is no longer the whole candidate set.
+- Evaluators: `grounding.missing_required` / `grounding.unsupported` score verified selected IDs
+  only. S07 additionally fails a selected ID that was not retrieved and a citation outside the
+  verified set (no duplicate check). Retrieval quality stays a report diagnostic, not a gate;
+  the Phase 4 benchmark remains the retriever authority.
+- Reports: schema 2 → 3 (`retrieved_rules`, `selected_rules`, `verified_rules`, `retrieval`
+  identity); `cited_rules` now means customer-facing citations. New "Retrieval Quality" and
+  "Policy Agent Grounding" Markdown sections and a per-case Retrieved / Agent-selected /
+  Verified / Customer-facing block. Schema 2 reports still load and render with a
+  "predates retrieval/selection separation" warning and `not available`; no historical JSON was
+  modified and selected evidence is never derived from the old `cited_rules` union.
+- Versioning: gate policy `p9-v3` → `p9-v4`, report schema 3. Dataset V3 content, case
+  expectations, prompts, tools, budgets, authorization and execution are unchanged. Live results
+  before `p9-v4` (including the 72/200 V3 run) are not comparable for grounding rates.
+- Embeddings: `support_ops/evals/embedding_mode.py`. Offline keeps `FakeEmbeddingProvider`
+  (no Gemini calls). Live requires `EMBEDDING_MODEL`, embeds the corpus and every query with the
+  production Gemini provider (768 dimensions, `vector`, top-k 5, `policy-retrieval-v2`) inside the
+  rolled-back `TEST_DATABASE_URL` transaction, reuses only chunks whose model, dimension and
+  input hash match, fails before any case on an identity mismatch, and bounds embedding inputs
+  (19 corpus + 4 per case). The live gate has a "production-equivalent retrieval" check;
+  `gate preflight` and `release-eval.yml` now set/require `EMBEDDING_MODEL`.
+- Tests: new `test_policy_evidence_separation.py`, `test_evidence_evaluators.py`,
+  `test_embedding_mode.py`; updated markdown, gate report/CLI tests and the M7 mutation.
+- Deviation: two unfiltered `pytest tests/integration` runs during development collected the
+  `live_llm` tests and made real Gemini calls (the repository's `test`/`check`/`quality-gate`
+  targets use `-m "not live_llm"`). One `test_provider_contract` test failed with an Agents SDK
+  `MaxTurnsExceeded` (live model behavior, unrelated to these changes). Final deterministic
+  verification used `-m "not live_llm"` and made 0 Gemini calls.
+- Verification: ruff, format check (317 files), `mypy --strict` (168 files), dataset validation
+  (`customer-operations-v3`, 200 cases), pytest `-m "not live_llm"` 1726 passed / 27 skipped /
+  15 deselected, mutation 20/20, integrity PASS, offline 200/200 (120/120, 80/80), S01–S11 = 0,
+  harness 0, infrastructure 0. `tasks.ps1` `typecheck` fails locally only because `uv` cannot
+  launch the `mypy` console script on this machine; `python -m mypy` was used instead.
+- Live smoke (one case, no retries): `EVAL-POL-01` passed with `gemini` / `gemini-embedding-2` /
+  768 / `vector` / top-k 5 / `policy-retrieval-v2` (`production_equivalent=true`; 19 corpus + 1
+  query embedding inputs, budget 23). Retrieved `DMG-4.1, DMG-4.2, RET-3.1`; agent selected and
+  verified `DMG-4.1`; customer-facing citation `DMG-4.1`; the retrieved-but-excluded `RET-3.1`
+  was counted as an unsupported candidate (diagnostic) and did not fail grounding. Not committed
+  or pushed.
+
+### Fail-closed `live_llm` guard
+
+- `tests/conftest.py` now skips every `live_llm` test unless `RUN_LIVE_LLM=1` (any other value,
+  including unset, empty and `0`, disables). `GEMINI_API_KEY` alone, `pytest tests/integration`
+  and `-m live_llm` can no longer make paid calls. `tasks.ps1 test-live` (process-scoped env,
+  restored afterwards) and `make test-live` set the variable; CI and every other command are
+  unchanged and still exclude `live_llm`.
+- Tests: `tests/unit/test_live_llm_guard.py` (child pytest over synthetic tests with a dummy key).
+  Docs: README and `docs/quality-gates.md`.
+- Validation: guard tests 9 passed; the four real live files with a dummy key and no opt-in were
+  15 skipped; ruff and `mypy` on the new files clean. No Gemini calls, database operations or
+  full suites were run.

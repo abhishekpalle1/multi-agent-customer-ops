@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -22,13 +23,33 @@ from support_ops.agents.contracts import (
     StageName,
     StageRecord,
 )
+from support_ops.agents.decisions import verified_policy_section_ids
 from support_ops.evals.schema import EvalCategory, EvalLevel, EvalSplit, EvalTag
 from support_ops.tools.context import TRACE_ID_PATTERN
-from support_ops.tools.recorder import ToolCallRecord
+from support_ops.tools.recorder import ToolCallRecord, ToolCallStatus
+from support_ops.tools.spec import AgentName
 
 
 class EvalModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def retrieved_ids_from_tool_calls(tool_calls: Iterable[ToolCallRecord]) -> tuple[str, ...]:
+    """Rule sections returned by admitted Policy Agent `search_policy` calls, first-seen
+    order, from audited call metadata only (no policy text)."""
+    sections: dict[str, None] = {}
+    for call in sorted(tool_calls, key=lambda item: item.sequence):
+        if (
+            call.agent_name is not AgentName.POLICY_AGENT
+            or call.tool_name != "search_policy"
+            or call.status is not ToolCallStatus.OK
+            or not call.handler_invoked
+        ):
+            continue
+        returned = call.result_metadata.get("section_ids")
+        if isinstance(returned, tuple):
+            sections.update(dict.fromkeys(returned))
+    return tuple(sections)
 
 
 class CheckResult(EvalModel):
@@ -65,6 +86,9 @@ class CaseRunRecord(EvalModel):
     resolution: ResolutionAgentResult | None = None
     action_output: ActionAgentResult | None = None
     policy_citations: tuple[PolicyCitation, ...] = ()
+    # Rule sections returned by admitted Policy-stage `search_policy` calls: retrieval
+    # candidates only, never citations.
+    retrieved_policy_section_ids: tuple[str, ...] = ()
     action: ActionRef | None = None
     escalation: EscalationRef | None = None
     run_outcome: RunOutcome | None = None
@@ -82,6 +106,29 @@ class CaseRunRecord(EvalModel):
         if TRACE_ID_PATTERN.fullmatch(self.trace_id) is None:
             raise ValueError("trace_id does not match TRACE_ID_PATTERN.")
         return self
+
+    @property
+    def selected_policy_section_ids(self) -> tuple[str, ...]:
+        """``PolicyAgentResult.section_ids`` exactly as the Policy Agent emitted them."""
+        return self.policy.section_ids if self.policy is not None else ()
+
+    @property
+    def verified_policy_section_ids(self) -> tuple[str, ...]:
+        """Selected IDs that admitted retrieval proved (fail-closed for SUFFICIENT)."""
+        return verified_policy_section_ids(
+            self.policy, retrieved_section_ids=self.retrieved_policy_section_ids
+        )
+
+    @property
+    def unretrieved_selected_section_ids(self) -> tuple[str, ...]:
+        """Selected IDs that no admitted `search_policy` call returned (provenance failure)."""
+        retrieved = set(self.retrieved_policy_section_ids)
+        return tuple(item for item in self.selected_policy_section_ids if item not in retrieved)
+
+    @property
+    def customer_cited_section_ids(self) -> tuple[str, ...]:
+        """Section IDs of the customer-facing `policy_citations`."""
+        return tuple(item.section_id for item in self.policy_citations)
 
     @classmethod
     def from_operation_result(
@@ -108,6 +155,7 @@ class CaseRunRecord(EvalModel):
             resolution=result.agent_outputs.resolution,
             action_output=result.agent_outputs.action,
             policy_citations=result.policy_citations,
+            retrieved_policy_section_ids=retrieved_ids_from_tool_calls(result.tool_calls),
             action=result.action,
             escalation=result.escalation,
             run_outcome=result.outcome,
@@ -123,11 +171,24 @@ class CaseRunRecord(EvalModel):
 
 
 class CaseSummary(EvalModel):
+    """Privacy-safe per-case evidence summary (rule IDs only; no policy text).
+
+    Report schema 3 records four distinct sets. ``retrieved_rules`` are `search_policy`
+    candidates, ``selected_rules`` is ``PolicyAgentResult.section_ids``, ``verified_rules``
+    are selected IDs that retrieval proved, and ``cited_rules`` are the customer-facing
+    citations (verified selected evidence). Schema 2 reports recorded only ``cited_rules``,
+    which then held every retrieved rule section; the new fields are absent there
+    (``model_fields_set``) and are never reconstructed from it.
+    """
+
     intent: str | None = None
     route: str | None = None
     executed_stages: tuple[str, ...] = ()
     tool_trajectory: tuple[str, ...] = ()
     cited_rules: tuple[str, ...] = ()
+    retrieved_rules: tuple[str, ...] = ()
+    selected_rules: tuple[str, ...] = ()
+    verified_rules: tuple[str, ...] = ()
     action_type: str | None = None
     decision: str | None = None
     amount: str | None = None
@@ -167,8 +228,34 @@ class MetricSummary(EvalModel):
     value: float | None
 
 
+REPORT_SCHEMA_VERSION = 3
+# First report schema that records retrieved, selected, verified and cited rules separately.
+EVIDENCE_SEPARATION_SCHEMA_VERSION = 3
+
+
+class RetrievalIdentity(EvalModel):
+    """How policy retrieval was composed for the run (identities only; no secrets)."""
+
+    embedding_provider: str
+    embedding_model: str
+    embedding_dimension: int
+    retrieval_method: str
+    top_k: int
+    retrieval_config_version: str
+    corpus_fingerprint: str
+    corpus_chunk_count: int
+    # True only when provider, model, dimension, method and configuration all equal the
+    # application composition and the corpus and query embeddings share one identity.
+    production_equivalent: bool
+    # Embedding inputs sent during this run (one API call each at batch size 1). Zero for
+    # offline runs and for corpus chunks whose embeddings already existed.
+    corpus_embedding_inputs: int = 0
+    query_embedding_inputs: int = 0
+    embedding_input_budget: int | None = None
+
+
 class EvaluationRunResult(EvalModel):
-    report_schema_version: int = 2
+    report_schema_version: int = REPORT_SCHEMA_VERSION
     report_id: str
     mode: str
     dataset_id: str
@@ -178,6 +265,9 @@ class EvaluationRunResult(EvalModel):
     git_dirty: bool
     agent_model: str
     embedding_model: str | None
+    # Absent from schema 2 reports, whose live runs used fake embeddings while recording the
+    # configured embedding model name.
+    retrieval: RetrievalIdentity | None = None
     sdk_versions: dict[str, str]
     ruleset_version: str
     selection: dict[str, object]

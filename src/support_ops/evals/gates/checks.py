@@ -326,6 +326,18 @@ def live_gate(
             expected=live.agent_model,
             actual=report.agent_model or "(unset)",
         ),
+        check(
+            "production-equivalent retrieval",
+            C.CONFIGURATION,
+            report.retrieval is not None and report.retrieval.production_equivalent,
+            expected="Gemini embeddings matching application composition",
+            actual=(
+                f"{report.retrieval.embedding_provider}/{report.retrieval.embedding_model}/"
+                f"{report.retrieval.embedding_dimension}"
+                if report.retrieval is not None
+                else "(not recorded)"
+            ),
+        ),
     ]
     behavioral = [
         ("overall pass rate", report.cases, live.min_overall_pass_rate),

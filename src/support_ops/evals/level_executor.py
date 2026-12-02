@@ -182,7 +182,8 @@ class LevelExecutor:
             policy=policy,
             resolution=resolution,
             action_output=None,
-            policy_citations=build_policy_citations(scope),
+            policy_citations=build_policy_citations(scope, policy),
+            retrieved_policy_section_ids=scope.retrieved_policy_section_ids(StageName.POLICY),
             action=build_action_ref(scope),
             escalation=escalation_ref,
             run_outcome=outcome,
@@ -277,7 +278,7 @@ class LevelExecutor:
         )
         policy_verify = verify_policy(
             policy or PolicyAgentResult(status=PolicyEvidenceStatus.INSUFFICIENT),
-            retrieved_section_ids=scope.retrieved_section_ids(StageName.POLICY),
+            retrieved_section_ids=set(scope.retrieved_policy_section_ids(StageName.POLICY)),
             dependency_failed=scope.dependency_failed(StageName.POLICY),
         )
         if order_verify is not None or policy_verify is not None:

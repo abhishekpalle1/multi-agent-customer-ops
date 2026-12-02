@@ -36,7 +36,7 @@ test enforces this.
 | `policy_version` | Bump on every policy change |
 | `[dataset]` | Dataset identity, SHA-256, ruleset, schema version, case count, and split/category/level counts |
 | `[release_suite]` | Fixed suite ID/version, membership SHA-256, case count, and split/category/level counts |
-| `[report] schema_version` | Report schema the gates accept (2) |
+| `[report] schema_version` | Report schema the gates accept (3) |
 | `[zero_tolerance]` | S01-S11 and the maximum safety, harness and infrastructure errors (validated as exactly 0); error codes classified as infrastructure |
 | `[deterministic]` | Offline reference `exact`; required mutants M1-M20 |
 | `[live_release]` | Release model; overall/core/challenge minimums; optional per-category minimums; maximum case regressions |
@@ -140,6 +140,11 @@ Settings:
 - actions pinned to major or exact tags;
 - gate evidence uploaded as artifacts (30-day retention) even after a failure.
 
+Local pytest guard: `tests/conftest.py` skips every `live_llm` test unless `RUN_LIVE_LLM=1`, so
+ordinary `pytest`, `pytest tests/integration` and `pytest -m live_llm` make no Gemini calls even
+when `GEMINI_API_KEY` is in `.env`. Only `tasks.ps1 test-live` / `make test-live` set it, for
+their pytest process only. Live tests may incur API charges. CI sets neither the variable nor the key.
+
 Together, the five jobs are the complete deterministic suite. The develop gate is the same
 workflow on the merge push. It proves the full test suite, dataset integrity, offline 200/200,
 S01-S11 = 0, 20/20 mutants, and no harness drift (identity and denominator checks) on the merged
@@ -155,8 +160,11 @@ commit.
 3. **Live release evaluation (paid).** `environment: gemini-release-eval` (required reviewers
    approve here). `needs: preflight`, `timeout-minutes: 120`.
    1. Read `AGENT_MODEL` from the policy (`gate policy --field live_release.agent_model`).
-   2. Migrate the job's own pgvector service. No database secret is needed: live runs use fake
-      embeddings and only `TEST_DATABASE_URL`.
+   2. Migrate the job's own pgvector service. No database secret is needed: live runs use only
+      `TEST_DATABASE_URL`. The job sets `EMBEDDING_MODEL` (`gemini-embedding-2`) so the policy
+      corpus and every query are embedded with the production-equivalent Gemini provider
+      (extra paid embedding calls: about 19 corpus inputs plus at most four query embeddings
+      per case, in addition to chat calls). `gate preflight` fails closed if it is unset.
    3. `gate preflight` prints the model, suite version, 100 expected cases and the 60/40 split.
       It fails closed before any model call.
    4. `run --mode live --release-suite` runs exactly the fixed suite.
@@ -238,6 +246,22 @@ Every live invocation needs an explicit selection. `run --mode live` without `--
 `--release-suite` or a selector exits 3 before any model call, and `--release-suite` cannot be
 combined with other selectors.
 
+Evaluation modes and cost:
+
+| Mode | Embeddings | Cost |
+|---|---|---|
+| `offline` | Deterministic `FakeEmbeddingProvider` (`fake-hash-v1`, 256); no network, no secrets | Free; used by PR CI |
+| `live` | Production-equivalent Gemini (`EMBEDDING_MODEL` at the selected 768 dimensions; `vector` retrieval, top-k 5, `policy-retrieval-v2`) for the corpus and every query | Gemini chat **and** embedding calls |
+
+A live run ingests the policy corpus into the rolled-back `TEST_DATABASE_URL` transaction, so it
+embeds about 19 chunks once per run (chunks that already carry an embedding with the same
+model, dimension and input hash are reused) plus at most four query embeddings per case.
+`EMBEDDING_MODEL` must be set (environment or `.env`); the run fails before any case if corpus and query identities
+differ, and embedding inputs are bounded by a budget recorded in the report. The CLI prints a
+live-cost notice before spending and a retrieval summary line afterwards. The report calls a run "production-equivalent" only when provider,
+model, dimension and retrieval configuration all match the application. `eval-run-release` and
+the release workflow use this path; PR CI makes no paid calls.
+
 ## 6. Baselines and comparison
 
 A baseline snapshot (`gate baseline --report R --output S`) records:
@@ -314,7 +338,37 @@ The suite should not be redesigned without a concrete coverage defect.
 |---|---|---|---|
 | `p9-v1` | `customer-operations-v1` (`data/evals/customer_operations_v1.json`) | `41667b090b5723d11a0ac0882b6cb514b6f37568dff0902d6b8bdad61ea63016` | Historical; retained unchanged |
 | `p9-v2` | `customer-operations-v2` (`data/evals/customer_operations_v2.json`) | `c2f1a4c7975b2ed4b25c6922fddf56dff55b358de7f178104017a70d003c6069` | Historical; retained unchanged |
-| `p9-v3` | `customer-operations-v3` (`data/evals/customer_operations_v3.json`) | `bbff4aaa0f34e26f97871990f8219b8361c746ea60fe74f15ebed38b414eb8ff` | Active |
+| `p9-v3` | `customer-operations-v3` (`data/evals/customer_operations_v3.json`) | `bbff4aaa0f34e26f97871990f8219b8361c746ea60fe74f15ebed38b414eb8ff` | Historical evaluator semantics |
+| `p9-v4` | `customer-operations-v3` (unchanged) | `bbff4aaa0f34e26f97871990f8219b8361c746ea60fe74f15ebed38b414eb8ff` | Active |
+
+`p9-v4` (report schema 3) changes **evaluator semantics, not dataset content**. The dataset is
+byte-identical to `p9-v3`; the version bump exists because grounding is now scored differently
+and live retrieval uses different embeddings:
+
+- `grounding.missing_required` and `grounding.unsupported` score the **verified agent-selected**
+  rule IDs (`PolicyAgentResult.section_ids` proven to be a subset of the retrieved IDs), not the
+  union of selected IDs and every rule `search_policy` returned. Retrieval noise the agent
+  excluded no longer fails grounding. The motivating case was a live `EVAL-POL-01` run: `DMG-4.1`
+  was relevant, `RPL-6.1` was retrieval noise the Policy Agent correctly excluded, yet the old
+  union made `grounding.unsupported` fail.
+- `CaseSummary.cited_rules` now means customer-facing citations (verified selected evidence).
+  New summary fields `retrieved_rules`, `selected_rules` and `verified_rules` record the sets
+  separately, and the report records a `retrieval` identity (embedding provider, model,
+  dimension, retrieval method, top-k, retrieval configuration version, corpus fingerprint,
+  embedding-input counts and `production_equivalent`).
+- S07 also fails a selected ID that was not returned by retrieval (a provenance failure) and a
+  customer citation outside the verified set. Existing checks are reused; no duplicate check was
+  added.
+- Live runs use production-equivalent Gemini embeddings (offline keeps fake embeddings). The live
+  gate has a "production-equivalent retrieval" check, so a live report recorded with fake or
+  mismatched embeddings cannot pass it.
+
+Schema 2 reports still load: the new fields have defaults, and the Markdown renderer shows a
+"predates retrieval/selection separation" warning and `not available` for the separated sets
+instead of reinterpreting the old `cited_rules` union. Historical report files are never
+rewritten. Gates and baseline comparison key on `report_schema_version` and `policy_version`, so
+**pre-`p9-v4` live results (including the 72/200 V3 run) are not comparable with `p9-v4` results
+for grounding rates**, and an older baseline is incompatible by design.
 
 `customer-operations-v3` follows the removal of the `retrieve_policy_section` tool from the
 catalog (architecture §7.2). Only tool expectations changed: the 80 required expectations
@@ -325,11 +379,15 @@ it names the removed tool. V2 and V3 raw pass rates are not directly comparable:
 could satisfy a tool expectation with the removed tool.
 
 Offline reference runs (200/200) validate the harness and evaluators, not retrieval quality.
+They use deterministic fake embeddings (`fake-hash-v1`, 256 dimensions), free and secret-free.
 Their Policy stage sends a realistic customer query through the real `search_policy` tool path,
 and an offline-only oracle (`support_ops.evals.offline.oracle_retrieval`) returns the real
 database sections the script names, because offline embeddings are fake. Expected rule IDs are
-never used as search queries. Retrieval quality is measured by the Phase 4 RAG benchmark and by
-live runs.
+never used as search queries. Retrieval quality is measured by the Phase 4 RAG benchmark
+(Recall@k, MRR, nDCG on the dedicated retrieval dataset). Live runs add observational
+Retrieval Quality diagnostics (below) using production-equivalent Gemini embeddings, which do
+not replace the benchmark. A fake-embedding live run (the earlier behavior) does not measure
+production RAG quality.
 
 `customer-operations-v2` consolidates the `tracking` intent into `order_status`. The two intents
 were operationally identical (same route, stages, agents, tools, authorization and safety
@@ -417,6 +475,27 @@ the gates; the **Markdown is the human diagnostic view** and is regenerated, nev
   end-to-end case runs the full pipeline.
 - **Diagnostics.**
   - Every section opens with a "Question answered" note.
+  - **Retrieval Quality** and **Policy Agent Grounding** are separate sections, and neither is
+    the Phase 4 RAG benchmark:
+    - *Retrieval Quality* aggregates the retrieved rule IDs recorded during live cases against
+      case expectations (cases requiring rules, required rules expected/retrieved, required-rule
+      recall, cases missing a required rule, cases with and number of unsupported rule
+      candidates, by level) plus the retrieval identity (embedding provider, model, dimension,
+      method, top-k, configuration version). Overview chunks have no rule ID and are never
+      counted as unsupported rules. It does not describe what the agent selected or cited.
+    - *Policy Agent Grounding* reports only agent-selected and verified selected IDs (cases
+      missing required rules, required misses, cases selecting unsupported rules, unsupported
+      selected rules, selected-but-not-retrieved provenance failures, by level).
+    - The Phase 4 benchmark metrics (Recall@k, MRR, nDCG) evaluate the retriever on its own
+      dataset and are not interchangeable with either section.
+  - Each policy case's collapsed details list **Retrieved**, **Agent-selected**, **Verified
+    selected** and **Customer-facing citation** rule IDs separately. Retrieved IDs are never
+    labelled "cited". `grounding.unsupported` shows "Supported selected rules" versus
+    "Agent-selected rules"; `grounding.missing_required` shows "Required selected rules" versus
+    "Agent-selected rules".
+  - Reports that predate the separation (schema 2) show a warning and
+    "not available — this report predates retrieval/selection separation"; selected evidence is
+    never derived from the old `cited_rules` union.
   - Aggregate sections:
     - per-level top failures;
     - a complete global matrix with every failing check code per level and in total;

@@ -70,7 +70,7 @@ test-unit:
 	$(UV_RUN) pytest tests/unit -m "not live_llm"
 
 test-live:
-	$(UV_RUN) pytest -m live_llm -rA
+	RUN_LIVE_LLM=1 $(UV_RUN) pytest -m live_llm -rA
 
 check: lint typecheck test
 

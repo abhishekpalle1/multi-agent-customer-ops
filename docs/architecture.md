@@ -281,6 +281,27 @@ Tools:
 
 Policy Agent retrieves cited evidence and version metadata. It does not authorize actions. `search_policy` returns each matched section's full text, and a rule ID in the query (for example `RET-3.1`) is matched exactly, so no separate section-lookup tool is needed. There is no product-manual corpus or product-manual retrieval tool in the current portfolio scope.
 
+#### Policy evidence authority flow
+
+```text
+search_policy                 returns candidate PolicyEvidence            (retrieved)
+      ↓
+Policy Agent                  selects the section_ids that directly       (agent-selected)
+                              support its answer
+      ↓
+deterministic verification    proves selected ⊆ retrieved                 (verified selected)
+      ↓
+policy_citations              built only from verified selected IDs,      (customer-facing)
+                              using the retrieved PolicyEvidence metadata
+```
+
+- **Retrieved** (`retrieved_policy_section_ids`): every rule-bearing section returned by admitted `search_policy` calls in the run, in first-seen order. Candidates only; may contain noise. Overview chunks carry no rule ID and are not rule evidence.
+- **Agent-selected** (`selected_policy_section_ids`): exactly `PolicyAgentResult.section_ids`.
+- **Verified selected** (`verified_policy_section_ids`): the selected IDs that were also retrieved. A `SUFFICIENT` result that selects any ID that was not retrieved is rejected (`unverified_agent_output`, the existing contained-failure contract); the system never drops an invalid ID and continues as sufficient, and Resolution never runs on unverified evidence. `INSUFFICIENT` results do not expose unproven IDs.
+- **Customer-facing citations** (`policy_citations`, `CitationView` in the API): verified selected IDs mapped to the retrieved `PolicyEvidence`. Citation text, document names and versions come from the retrieved evidence, never from model text. **`policy_citations` are verified agent-selected citations, not the complete retrieval candidate set.** Raw retrieval candidates are never exposed through the API.
+
+The retriever proposes candidates, the Policy Agent selects evidence, and deterministic Python verifies provenance. Retrieval-candidate quality and agent evidence-selection quality are evaluated separately (§13).
+
 ### 4.4 Resolution Agent
 
 **Purpose:** combine customer intent, order facts, and policy evidence into a structured proposal.
@@ -677,7 +698,7 @@ Output is the structured order aggregate: order, items, payment, shipment/tracki
 
 #### `search_policy`
 
-`search_policy` searches the active policy corpus using `PolicyRetrievalService`. Explicit rule IDs use exact lookup; natural-language queries use the selected semantic retrieval configuration. It returns structured cited `PolicyEvidence`. Retrieved policy is evidence only and does not determine authorization.
+`search_policy` searches the active policy corpus using `PolicyRetrievalService`. Explicit rule IDs use exact lookup; natural-language queries use the selected semantic retrieval configuration. It returns structured cited `PolicyEvidence`, which is the retrieval candidate set. Whether a candidate becomes a customer-facing citation depends on the Policy Agent selecting it and deterministic verification proving it was retrieved (§4.3). Retrieved policy is evidence only and does not determine authorization.
 
 #### `calculate_refund_amount`
 
@@ -1271,11 +1292,40 @@ because it names the removed tool. Raw pass rates across versions are not direct
 without separating the contract change from model/runtime changes.
 
 Offline reference runs validate the harness, deterministic services and evaluators, not
-retrieval quality. Their embeddings are fake, so a scripted Policy stage sends a realistic
+retrieval quality. Their embeddings are fake (`FakeEmbeddingProvider`, `fake-hash-v1`, 256
+dimensions), so a scripted Policy stage sends a realistic
 customer query through the real `search_policy` tool path while an offline-only oracle
 (`support_ops.evals.offline.oracle_retrieval`) returns the real database sections named by the
-script. Expected rule IDs are never used as search queries. Retrieval quality is measured
-separately by the Phase 4 RAG benchmark and by live runs, which use the real service.
+script. Expected rule IDs are never used as search queries.
+
+Live runs use the production-equivalent embedding path (`support_ops.evals.embedding_mode`):
+the policy corpus and every query are embedded with the Gemini provider at `EMBEDDING_MODEL`
+and the selected 768 dimensions, with the same `vector` method, top-k and
+`policy-retrieval-v2` configuration as application composition. Ingestion runs inside the
+rolled-back `TEST_DATABASE_URL` transaction and re-embeds only chunks lacking an embedding with
+the same model, dimension and input hash. Corpus and query identities must match exactly or the
+run fails before any case executes. The report records the retrieval identity and marks a run
+"production-equivalent" only when every identity matches. Live runs therefore add Gemini
+embedding cost (about 19 corpus inputs plus at most the Policy tool budget of four query
+embeddings per case); PR CI makes no paid calls.
+
+Three measurements are kept distinct:
+
+1. **Phase 4 RAG benchmark** (Recall@k, MRR, nDCG on the dedicated retrieval dataset) is the
+   authority on retriever quality.
+2. **Live-run Retrieval Quality** (report diagnostics) summarizes the retrieved rule IDs observed
+   during customer-operation cases against the case expectations: required-rule recall and
+   unsupported candidates. It is diagnostic, not a pass/fail check.
+3. **Policy Agent Grounding** (`grounding.missing_required`, `grounding.unsupported`) scores the
+   verified agent-selected rule IDs against `required_rule_ids` and
+   `required_rule_ids + acceptable_rule_ids`. Retrieval candidates the agent did not select never
+   affect these checks. Safety invariant S07 additionally fails any selected ID that was not
+   retrieved and any citation outside the verified set.
+
+Evaluator policy `p9-v4` and report schema 3 introduce this separation. The dataset
+(`customer-operations-v3`) is unchanged. Live results recorded earlier (including the 72/200 V3
+run) used cited-rule semantics that combined retrieved and selected evidence, and fake
+embeddings; their grounding rates are not comparable with `p9-v4` results.
 
 ---
 

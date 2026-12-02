@@ -189,7 +189,7 @@ Usage: .\tasks.ps1 <task>
   typecheck   mypy (strict) on src/
   test        pytest -m "not live_llm" (unit + integration via TEST_DATABASE_URL)
   test-unit   Unit tests only (no network, database, or LLM)
-  test-live   Live Gemini smoke tests (-m live_llm); needs GEMINI_API_KEY
+  test-live   PAID live Gemini tests (-m live_llm); needs GEMINI_API_KEY; sets RUN_LIVE_LLM=1
   check       lint + typecheck + test
 
 Synthetic data (dataset p2-v1; never run by check/test/migrate):
@@ -266,7 +266,10 @@ try {
         'typecheck' { Invoke-Uv run --locked mypy }
         'test' { Invoke-WithTestEnv { Invoke-Uv run --locked pytest -m 'not live_llm' } }
         'test-unit' { Invoke-Uv run --locked pytest tests/unit -m 'not live_llm' }
-        'test-live' { Invoke-Uv run --locked pytest -m live_llm -rA }
+        'test-live' {
+            # Explicit opt-in for this pytest process only; tests/conftest.py skips live_llm otherwise.
+            Invoke-WithProcessEnv @{ RUN_LIVE_LLM = '1' } { Invoke-Uv run --locked pytest -m live_llm -rA }
+        }
         'check' {
             Invoke-Uv run --locked ruff check .
             Invoke-Uv run --locked ruff format --check .

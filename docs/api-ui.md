@@ -64,7 +64,9 @@ Response (a projection of `CustomerOperationResult`):
 }
 ```
 
-Money is serialized as an exact decimal string. `customer_message` is the orchestrator's
+Money is serialized as an exact decimal string. `policy_citations` are verified agent-selected
+citations (the Policy Agent's selected sections, proven to have been retrieved in the same run),
+not the complete retrieval candidate set; retrieval candidates are never returned. `customer_message` is the orchestrator's
 deterministic message (agent prose appears only for verified informational answers and
 clarification questions, exactly as in Phase 6).
 

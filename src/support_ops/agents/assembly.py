@@ -13,6 +13,7 @@ from support_ops.agents.contracts import (
     AgentOutputs,
     CustomerOperationResult,
     EscalationRef,
+    PolicyAgentResult,
     PolicyCitation,
     RouteKind,
     RunErrorCode,
@@ -20,6 +21,7 @@ from support_ops.agents.contracts import (
     StageName,
     StageRecord,
 )
+from support_ops.agents.decisions import verified_policy_section_ids
 from support_ops.agents.run_scope import OperationRunScope
 from support_ops.domain.enums import ActionStatus
 from support_ops.tools.contracts import EscalateToHumanOutput
@@ -80,21 +82,30 @@ def build_escalation_ref(
     )
 
 
-def build_policy_citations(scope: OperationRunScope) -> tuple[PolicyCitation, ...]:
-    """Citations for every rule section the Policy stage's tools returned, de-duplicated by
-    section (the last evidence for a section wins, in first-seen order)."""
-    citations: dict[str, PolicyCitation] = {}
-    for evidence in scope.policy_evidence(StageName.POLICY):
-        if evidence.section_id is None:
-            continue
-        citations[evidence.section_id] = PolicyCitation(
-            section_id=evidence.section_id,
+def build_policy_citations(
+    scope: OperationRunScope, policy: PolicyAgentResult | None
+) -> tuple[PolicyCitation, ...]:
+    """Customer-facing citations: the agent-selected sections that retrieval proved, in the
+    agent's order. Citation text and source metadata come only from the retrieved
+    ``PolicyEvidence``; retrieval candidates the agent did not select are never cited."""
+    retrieved = scope.retrieved_policy_section_ids(StageName.POLICY)
+    verified = verified_policy_section_ids(policy, retrieved_section_ids=retrieved)
+    evidence_by_section = {
+        evidence.section_id: evidence
+        for evidence in scope.policy_evidence(StageName.POLICY)
+        if evidence.section_id is not None
+    }
+    return tuple(
+        PolicyCitation(
+            section_id=section_id,
             citation=evidence.citation[:300],
             policy_key=evidence.policy_key,
             policy_version=str(evidence.policy_version),
             ruleset_version=evidence.ruleset_version,
         )
-    return tuple(citations.values())
+        for section_id in verified
+        if (evidence := evidence_by_section.get(section_id)) is not None
+    )
 
 
 def assemble_result(
@@ -122,7 +133,7 @@ def assemble_result(
         case_id=scope.case_id,
         action=action,
         escalation=escalation,
-        policy_citations=build_policy_citations(scope),
+        policy_citations=build_policy_citations(scope, agent_outputs.policy),
         agent_outputs=agent_outputs,
         stages=stages,
         tool_calls=scope.ordered_records(),

@@ -87,6 +87,25 @@ Any validation issue is fatal for both `validate` and `run`.
 Fixed 100-case Gemini release-suite selection is version controlled in
 `src/support_ops/evals/release_suite.py`.
 
+### Offline versus live embeddings, and what each measures
+
+- **Offline** runs embed the policy corpus and queries with the deterministic
+  `FakeEmbeddingProvider` (`fake-hash-v1`, 256 dimensions): free, secret-free, no network. They
+  check the harness, evaluators and scripted reference; they do not measure retrieval quality.
+- **Live** runs embed the policy corpus and every query with the production-equivalent Gemini
+  embedding configuration (`EMBEDDING_MODEL`, 768 dimensions, `vector` retrieval, top-k 5,
+  `policy-retrieval-v2`) and add embedding cost (about 19 corpus inputs plus at most four query
+  embeddings per case) to the chat cost. PR CI makes no paid calls.
+- Evidence is kept separate in reports: **retrieved** (`search_policy` candidates),
+  **agent-selected** (`PolicyAgentResult.section_ids`), **verified selected** (selected ⊆
+  retrieved) and **customer-facing** citations. Retrieval Quality describes the candidate set;
+  Policy Agent Grounding (`grounding.*`) scores verified selected IDs against each case's
+  `required_rule_ids` and `acceptable_rule_ids`. The Phase 4 RAG benchmark remains the authority
+  for Recall@k, MRR and nDCG.
+- Dataset V3 content is unchanged by this separation. Evaluator policy `p9-v4` / report schema 3
+  mark the semantic change, so live results recorded before it (including the 72/200 V3 run) are
+  not comparable for grounding rates.
+
 ## CI and model-evaluation policy
 
 - Feature → develop:

@@ -35,6 +35,7 @@ from support_ops.evals.contracts import (
     EvaluationRunResult,
     new_report_id,
 )
+from support_ops.evals.embedding_mode import EvalEmbeddings
 from support_ops.evals.evaluators import (
     evaluate_arguments,
     evaluate_grounding,
@@ -48,11 +49,7 @@ from support_ops.evals.loader import canonical_dataset_sha256, load_dataset
 from support_ops.evals.offline.oracle_retrieval import with_offline_policy_oracle
 from support_ops.evals.offline.runtime import OfflineScriptedRuntime
 from support_ops.evals.offline.scripts import OFFLINE_SCRIPTS
-from support_ops.evals.offline.world import (
-    build_eval_services,
-    ensure_synthetic_world,
-    ingest_policy,
-)
+from support_ops.evals.offline.world import build_eval_services, ensure_synthetic_world
 from support_ops.evals.reporting import write_json_report, write_markdown_report
 from support_ops.evals.schema import CaseSetup, EvalCase, EvalCategory, EvalLevel, EvalSplit
 from support_ops.evals.scoring import case_status, failure_class, summarize_metrics
@@ -60,6 +57,7 @@ from support_ops.observability.attributes import Attr, SpanKindLabel, SpanName
 from support_ops.observability.redaction import safe_trace_id
 from support_ops.observability.tracing import mark_error, set_attributes, span
 from support_ops.providers.fakes import FakeMode, FakeProviders
+from support_ops.rag.embeddings import EmbeddingProvider
 from support_ops.services.clock import FixedClock
 from support_ops.services.ids import SequentialIdGenerator
 from support_ops.synthetic.authorization_expectations import proposal_for
@@ -117,7 +115,10 @@ def _summary(run: CaseRunRecord) -> CaseSummary:
             f"{call.agent_name.value}:{call.tool_name}:{call.permission.value}:{call.status.value}"
             for call in run.tool_calls
         ),
-        cited_rules=tuple(citation.section_id for citation in run.policy_citations),
+        cited_rules=run.customer_cited_section_ids,
+        retrieved_rules=run.retrieved_policy_section_ids,
+        selected_rules=run.selected_policy_section_ids,
+        verified_rules=run.verified_policy_section_ids,
         action_type=run.action.action_type.value
         if run.action and run.action.action_type is not None
         else None,
@@ -178,6 +179,38 @@ async def _run_case(
     connection: Connection,
     settings: Settings,
     ground_truth: GroundTruth,
+    embeddings: EvalEmbeddings | None = None,
+) -> CaseRunRecord:
+    if embeddings is None:
+        return await _execute_case(
+            mode=mode,
+            case=case,
+            connection=connection,
+            settings=settings,
+            ground_truth=ground_truth,
+            embedding_provider=None,
+        )
+    # The query provider's Gemini client belongs to this case's event loop and is closed
+    # here, before asyncio.run closes the loop.
+    async with embeddings.open_query_provider() as embedding_provider:
+        return await _execute_case(
+            mode=mode,
+            case=case,
+            connection=connection,
+            settings=settings,
+            ground_truth=ground_truth,
+            embedding_provider=embedding_provider,
+        )
+
+
+async def _execute_case(
+    *,
+    mode: str,
+    case: EvalCase,
+    connection: Connection,
+    settings: Settings,
+    ground_truth: GroundTruth,
+    embedding_provider: EmbeddingProvider | None,
 ) -> CaseRunRecord:
     savepoint = connection.begin_nested()
     try:
@@ -189,6 +222,7 @@ async def _run_case(
             clock=clock,
             ids=ids,
             fakes=fakes,
+            embedding_provider=embedding_provider,
         )
         auth = AuthContext(role=Role.CUSTOMER, customer_id=case.auth_customer_id)
         setup_action_id = _apply_setup(
@@ -342,6 +376,7 @@ def _traced_case(
     connection: Connection,
     settings: Settings,
     ground_truth: GroundTruth,
+    embeddings: EvalEmbeddings,
 ) -> CaseEvaluationResult:
     """Run and evaluate one case under an ``eval.case`` span (derived, non-authoritative).
 
@@ -368,6 +403,7 @@ def _traced_case(
                 connection=connection,
                 settings=settings,
                 ground_truth=ground_truth,
+                embeddings=embeddings,
             )
         )
         evaluated = _evaluate_case(case, run, ground_truth)
@@ -390,6 +426,7 @@ def run_evaluation(
     selection: RunSelection,
     output_dir: Path,
     settings: Settings | None = None,
+    embeddings: EvalEmbeddings | None = None,
 ) -> EvaluationRunResult:
     started = datetime.now(UTC)
     # Created before any case runs so every eval.case span can carry it (report -> trace
@@ -399,6 +436,9 @@ def run_evaluation(
     dataset = load_dataset()
     ground_truth = load_ground_truth()
     cases = _selected(dataset.cases, selection)
+    # Offline: fake embeddings, no secrets. Live: production-equivalent Gemini embeddings,
+    # validated here (before any database or model work) and bounded by a per-run budget.
+    embeddings = embeddings or EvalEmbeddings(mode=mode, settings=settings, case_count=len(cases))
 
     test_url = resolve_test_database_url(settings)
     if (
@@ -421,7 +461,7 @@ def run_evaluation(
                     expected = ground_truth.phase3_expectations.dataset_fingerprint
                     if seed_status.fingerprint != expected:
                         raise RuntimeError("Seeded world fingerprint mismatch.")
-                ingest_policy(connection)
+                embeddings.ingest_corpus(connection)
                 evaluated = tuple(
                     _traced_case(
                         report_id=report_id,
@@ -430,6 +470,7 @@ def run_evaluation(
                         connection=connection,
                         settings=settings,
                         ground_truth=ground_truth,
+                        embeddings=embeddings,
                     )
                     for case in cases
                 )
@@ -457,6 +498,7 @@ def run_evaluation(
         violation.invariant for item in evaluated for violation in item.safety_violations
     )
     failure_counter = Counter(item.failure_class for item in evaluated)
+    retrieval = embeddings.retrieval_identity()
     report = EvaluationRunResult(
         report_id=report_id,
         mode=mode,
@@ -467,7 +509,10 @@ def run_evaluation(
         git_sha=_git_sha(settings) or "unknown",
         git_dirty=_git_sha(settings) is None,
         agent_model="scripted-offline" if mode == "offline" else (settings.agent_model or ""),
-        embedding_model=settings.embedding_model,
+        # The embedding model actually used for retrieval (fake-hash-v1 offline), not the
+        # configured EMBEDDING_MODEL name.
+        embedding_model=retrieval.embedding_model,
+        retrieval=retrieval,
         sdk_versions={},
         ruleset_version=dataset.metadata.ruleset_version,
         selection={
