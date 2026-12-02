@@ -9,8 +9,13 @@ from pathlib import Path
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from support_ops.agents.model_provider import ProviderConfigError
 from support_ops.config import DatabaseConfigError, get_settings
 from support_ops.evals.catalogs import load_ground_truth
+from support_ops.evals.embedding_mode import (
+    EmbeddingBudgetExceededError,
+    EmbeddingIdentityMismatchError,
+)
 from support_ops.evals.gates.cli import add_gate_commands, run_gate
 from support_ops.evals.gates.policy import load_policy
 from support_ops.evals.gates.results import append_step_summary
@@ -21,6 +26,7 @@ from support_ops.evals.runner import RunSelection, SelectionError, run_evaluatio
 from support_ops.evals.schema import EvalCategory, EvalLevel, EvalSplit
 from support_ops.evals.validation import validate_dataset
 from support_ops.observability.tracing import tracing_session
+from support_ops.rag.embeddings import EmbeddingError
 
 EXIT_USAGE = 2
 EXIT_CONFIGURATION = 3
@@ -34,8 +40,25 @@ def build_parser() -> argparse.ArgumentParser:
     validate = sub.add_parser("validate")
     validate.add_argument("--dataset", type=Path, default=DATASET_PATH)
 
-    run = sub.add_parser("run")
-    run.add_argument("--mode", choices=("offline", "live"), required=True)
+    run = sub.add_parser(
+        "run",
+        description=(
+            "Offline mode is free and deterministic: scripted agents, an oracle policy "
+            "retriever and fake hash embeddings; it needs no secrets, makes no Gemini calls "
+            "and does not measure retrieval quality. Live mode calls Gemini for agent chat and "
+            "for production-equivalent embeddings (EMBEDDING_MODEL at the selected "
+            "dimension): the policy corpus is embedded inside the rolled-back "
+            "TEST_DATABASE_URL transaction on every run unless matching embeddings already "
+            "exist, and every search_policy call embeds one query. Pull-request CI never runs "
+            "live mode; fixed release/full runs use the production-equivalent path."
+        ),
+    )
+    run.add_argument(
+        "--mode",
+        choices=("offline", "live"),
+        required=True,
+        help="offline: free, deterministic, fake embeddings; live: paid Gemini chat + embeddings",
+    )
     run.add_argument("--split", choices=[item.value for item in EvalSplit])
     run.add_argument("--category", choices=[item.value for item in EvalCategory])
     run.add_argument("--level", choices=[item.value for item in EvalLevel])
@@ -87,7 +110,18 @@ def _live_configuration_error(args: argparse.Namespace) -> str | None:
         return "GEMINI_API_KEY is required for live runs"
     if not settings.agent_model:
         return "AGENT_MODEL is required for live runs"
+    if not settings.embedding_model:
+        return "EMBEDDING_MODEL is required for live runs (production-equivalent retrieval)"
     return None
+
+
+def _live_cost_notice() -> str:
+    return (
+        "live run: Gemini chat calls plus production-equivalent embedding calls "
+        "(policy corpus embeddings are ingested inside the rolled-back TEST_DATABASE_URL "
+        "transaction on every run unless already present, plus one query embedding per "
+        "search_policy call)."
+    )
 
 
 def _infrastructure_failure(exc: Exception) -> int:
@@ -126,6 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if problem is not None:
                 print(problem, file=sys.stderr)
                 return EXIT_CONFIGURATION
+            print(_live_cost_notice(), file=sys.stderr)
         try:
             selection = _selection(args)
             with tracing_session(get_settings()):
@@ -135,12 +170,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         except SelectionError as exc:
             print(str(exc), file=sys.stderr)
             return EXIT_USAGE
-        except (SQLAlchemyError, DatabaseConfigError, OSError) as exc:
+        except (ProviderConfigError, EmbeddingIdentityMismatchError) as exc:
+            print(f"configuration error: {exc}", file=sys.stderr)
+            return EXIT_CONFIGURATION
+        except (
+            SQLAlchemyError,
+            DatabaseConfigError,
+            OSError,
+            EmbeddingError,
+            EmbeddingBudgetExceededError,
+        ) as exc:
             return _infrastructure_failure(exc)
         print(
             f"{report.mode} run complete: {report.overall_counts['passed']}/"
             f"{report.overall_counts['total']} passed"
         )
+        if report.retrieval is not None:
+            usage = report.retrieval
+            print(
+                f"retrieval: {usage.embedding_provider}/{usage.embedding_model}/"
+                f"{usage.embedding_dimension} method={usage.retrieval_method} "
+                f"production_equivalent={str(usage.production_equivalent).lower()} "
+                f"embedding_inputs corpus={usage.corpus_embedding_inputs} "
+                f"query={usage.query_embedding_inputs}"
+            )
         return 0
     if args.command == "gate":
         return run_gate(args)

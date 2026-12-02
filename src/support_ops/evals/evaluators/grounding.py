@@ -18,12 +18,10 @@ def evaluate_grounding(
     if policy is None or (not policy.required_rule_ids and not policy.forbidden_rule_ids):
         return EvaluatorResult(evaluator="grounding", status="not_applicable", checks=())
 
-    cited: set[str] = set()
-    if run.policy is not None:
-        cited.update(run.policy.section_ids)
-    cited.update(citation.section_id for citation in run.policy_citations)
+    # Agent grounding scores what the Policy Agent selected and deterministic verification
+    # proved was retrieved. Unselected retrieval candidates are retrieval diagnostics only.
     rule_catalog = ground_truth.retrievable_policy.rule_ids
-    scored = {item for item in cited if item in rule_catalog}
+    scored = {item for item in run.verified_policy_section_ids if item in rule_catalog}
     required = set(policy.required_rule_ids)
     acceptable = set(policy.acceptable_rule_ids)
     forbidden = set(policy.forbidden_rule_ids)

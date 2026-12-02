@@ -37,13 +37,13 @@ from support_ops.evals.gates.comparison import baseline_snapshot_problems
 from support_ops.evals.reporting.analysis import (
     HIGH_LEVELS,
     HIGH_SHARE,
+    LEGACY_EVIDENCE_NOTE,
     MEDIUM_LEVELS,
     MEDIUM_SHARE,
     PriorityTier,
     StatusCounts,
     area_label,
     check_failures,
-    cited_rule_evidence,
     counts_by,
     cross_level_failures,
     diagnostic_priorities,
@@ -51,14 +51,24 @@ from support_ops.evals.reporting.analysis import (
     error_code_usage,
     failed_checks,
     failed_codes,
+    has_evidence_separation,
     invariant_label,
     mutation_assessment,
     ordered,
+    ran_policy,
     routing_flag_decomposition,
+    selected_rule_evidence,
     status_counts,
     total_violations,
 )
 from support_ops.evals.reporting.context import JoinStatus, ReportContext
+from support_ops.evals.reporting.evidence import (
+    EvidenceAvailability,
+    GroundingRow,
+    RetrievalRow,
+    policy_grounding,
+    retrieval_quality,
+)
 from support_ops.evals.reporting.text import (
     DETAIL_TEXT_LIMIT,
     EXAMPLE_CASES_LIMIT,
@@ -177,6 +187,28 @@ def _formal_baseline_problems(result: EvaluationRunResult, context: ReportContex
     return problems
 
 
+def _predates_separation(result: EvaluationRunResult) -> bool:
+    policy_cases = [case for case in result.cases if ran_policy(case)]
+    return bool(policy_cases) and not any(has_evidence_separation(case) for case in policy_cases)
+
+
+def _retrieval_composition(result: EvaluationRunResult) -> str:
+    identity = result.retrieval
+    if identity is None:
+        return NOT_AVAILABLE
+    kind = (
+        "production-equivalent Gemini retrieval"
+        if identity.production_equivalent
+        else "not production-equivalent"
+    )
+    return (
+        f"{kind} — {code(identity.embedding_provider, table=True)} / "
+        f"{code(identity.embedding_model, table=True)} / {identity.embedding_dimension}d, "
+        f"method {code(identity.retrieval_method, table=True)}, top-k {identity.top_k}, "
+        f"configuration {code(identity.retrieval_config_version, table=True)}"
+    )
+
+
 def _run_identity(result: EvaluationRunResult, context: ReportContext) -> list[str]:
     join = context.dataset
     splits = counts_by(result.cases, lambda case: case.split.value)
@@ -192,6 +224,7 @@ def _run_identity(result: EvaluationRunResult, context: ReportContext) -> list[s
         ("Git state", "dirty" if result.git_dirty else "clean"),
         ("Agent model", code(result.agent_model or NOT_AVAILABLE, table=True)),
         ("Embedding model", code(result.embedding_model or NOT_AVAILABLE, table=True)),
+        ("Retrieval composition", _retrieval_composition(result)),
         ("Model provider", "not recorded in the report"),
         (
             "Dataset",
@@ -247,6 +280,14 @@ def _run_identity(result: EvaluationRunResult, context: ReportContext) -> list[s
         )
     lines = [*_heading(2, "Run identity"), *_table(("Field", "Value"), rows, "ll")]
     warnings = []
+    if _predates_separation(result):
+        warnings.append(
+            "This report predates retrieval/selection separation (report schema "
+            f"{result.report_schema_version}): its `cited_rules` combine retrieved and "
+            "Policy-Agent-selected evidence and are not reinterpreted. Grounding rates are not "
+            "comparable with reports that record retrieved, selected and verified rules "
+            "separately."
+        )
     if result.git_sha == "unknown":
         warnings.append(
             "`git_sha = unknown`: provenance is unknown; this report is unsuitable for a "
@@ -297,7 +338,11 @@ def _how_to_read() -> list[str]:
         "tool arguments/results and authenticated customer identities are never rendered.",
         "",
         "Each diagnostic section opens with a **Question answered** note explaining how to "
-        "interpret it. Start with [Diagnostic priorities](#diagnostic-priorities), then follow "
+        "interpret it. "
+        f"[Retrieval Quality](#{_RETRIEVAL_REF}) (the candidates `search_policy` returned) and "
+        f"[Policy Agent Grounding](#{_GROUNDING_REF}) (what the agent selected) are separate "
+        "measurements, and neither is a Phase 4 RAG benchmark metric. Start with "
+        "[Diagnostic priorities](#diagnostic-priorities), then follow "
         "the failed-case links into individual cases.",
         "",
     ]
@@ -402,6 +447,178 @@ def _categories(result: EvaluationRunResult) -> list[str]:
         ),
         *_table(("Category", "Passed", "Failed", "Error", "Total", "Pass rate"), rows, "lrrrrr"),
     ]
+
+
+_RETRIEVAL_REF = "retrieval-quality"
+_GROUNDING_REF = "policy-agent-grounding"
+_NO_POLICY_CASES = (
+    "No selected case ran the Policy stage, so there is no policy evidence to report."
+)
+
+
+def _retrieval_identity_table(result: EvaluationRunResult) -> list[str]:
+    identity = result.retrieval
+    if identity is None:
+        return ["Retrieval identity: not available in this report.", ""]
+    rows = [
+        ("Embedding provider", code(identity.embedding_provider, table=True)),
+        ("Embedding model", code(identity.embedding_model, table=True)),
+        ("Embedding dimension", str(identity.embedding_dimension)),
+        ("Retrieval method", code(identity.retrieval_method, table=True)),
+        ("Top-k", str(identity.top_k)),
+        ("Retrieval configuration version", code(identity.retrieval_config_version, table=True)),
+        (
+            "Policy corpus",
+            f"{code(identity.corpus_fingerprint, table=True)} "
+            f"({identity.corpus_chunk_count} chunks)",
+        ),
+        (
+            "Production-equivalent retrieval",
+            "yes" if identity.production_equivalent else "no",
+        ),
+        (
+            "Embedding inputs this run",
+            f"corpus {identity.corpus_embedding_inputs}, query {identity.query_embedding_inputs}"
+            + (
+                f" (budget {identity.embedding_input_budget})"
+                if identity.embedding_input_budget is not None
+                else ""
+            ),
+        ),
+    ]
+    return _table(("Retrieval identity", "Value"), rows, "ll")
+
+
+def _retrieval_rows(rows: Sequence[RetrievalRow]) -> list[str]:
+    return _table(
+        (
+            "Scope",
+            "Policy cases",
+            "Cases requiring rules",
+            "Required rules expected",
+            "Required rules retrieved",
+            "Required-rule recall",
+            "Cases missing a required rule",
+            "Cases with unsupported candidates",
+            "Unsupported candidates",
+        ),
+        (
+            (
+                escape(row.label),
+                str(row.cases),
+                str(row.cases_requiring_rules),
+                str(row.required_expected),
+                str(row.required_retrieved),
+                percent(row.required_retrieved, row.required_expected),
+                str(row.cases_missing_required),
+                str(row.cases_with_noise),
+                str(row.noise_candidates),
+            )
+            for row in rows
+        ),
+        "lrrrrrrrr",
+    )
+
+
+def _retrieval_section(result: EvaluationRunResult) -> list[str]:
+    lines = [
+        *_heading(2, "Retrieval Quality", _RETRIEVAL_REF),
+        *_purpose(
+            "Did `search_policy` retrieve the policy evidence required by the case, and how "
+            "much irrelevant policy evidence was also returned?",
+            "Retrieval Quality evaluates the RAG candidate set returned by `search_policy`. It "
+            "does not measure what the Policy Agent ultimately selected or cited. Agent "
+            "evidence selection is measured separately under "
+            f"[Policy Agent Grounding](#{_GROUNDING_REF}).",
+            "These are live-run observations on customer-operation cases, derived from the "
+            "retrieved rule IDs recorded in this report and the case expectations. They are "
+            "not the Phase 4 RAG benchmark metrics (Recall@k, MRR, nDCG), which evaluate the "
+            "retriever on the dedicated retrieval dataset and are not interchangeable with "
+            "these.",
+        ),
+    ]
+    summary = retrieval_quality(result)
+    if summary.availability is EvidenceAvailability.NO_POLICY_CASES:
+        return [*lines, _NO_POLICY_CASES, ""]
+    if summary.availability is EvidenceAvailability.LEGACY:
+        return [*lines, f"{LEGACY_EVIDENCE_NOTE}.", ""]
+    lines.extend(_retrieval_identity_table(result))
+    lines.extend(_retrieval_rows([summary.overall, *summary.by_level]))
+    lines.extend(
+        _notes(
+            "Only cases with policy-rule expectations are counted; recall is the share of "
+            "required rule IDs that appeared among the retrieved rule IDs.",
+            "Unsupported candidates are retrieved rule IDs outside the case's required plus "
+            "acceptable rules. They are a diagnostic and do not fail any check.",
+            "Overview chunks have no executable rule ID, so the report does not record them and "
+            "they are never counted as unsupported rules.",
+            "Offline runs use deterministic fake embeddings with oracle retrieval; their values "
+            "verify the harness and are not retrieval-quality measurements.",
+        )
+    )
+    return lines
+
+
+def _grounding_rows(rows: Sequence[GroundingRow]) -> list[str]:
+    return _table(
+        (
+            "Scope",
+            "Cases scored",
+            "Cases missing required selected rules",
+            "Required selected-rule misses",
+            "Cases selecting unsupported rules",
+            "Unsupported selected rules",
+            "Cases selecting forbidden rules",
+            "Cases selecting un-retrieved rules",
+            "Selected but not retrieved",
+        ),
+        (
+            (
+                escape(row.label),
+                str(row.cases),
+                str(row.cases_missing_required),
+                str(row.required_misses),
+                str(row.cases_unsupported),
+                str(row.unsupported_selected),
+                str(row.cases_forbidden),
+                str(row.cases_unretrieved),
+                str(row.unretrieved_selected),
+            )
+            for row in rows
+        ),
+        "lrrrrrrrr",
+    )
+
+
+def _grounding_section(result: EvaluationRunResult, detailed: set[str]) -> list[str]:
+    lines = [
+        *_heading(2, "Policy Agent Grounding", _GROUNDING_REF),
+        *_purpose(
+            "Given the policy evidence available to the Policy Agent, did the agent select the "
+            "required and supported rules?",
+            "Grounding is scored from the agent-selected (verified) rule IDs only. Retrieval "
+            "candidates the agent did not select are excluded, so retrieval noise never fails "
+            f"these checks; see [Retrieval Quality](#{_RETRIEVAL_REF}) for the candidate set.",
+        ),
+    ]
+    summary = policy_grounding(result)
+    if summary.availability is EvidenceAvailability.NO_POLICY_CASES:
+        return [*lines, _NO_POLICY_CASES, ""]
+    if summary.availability is EvidenceAvailability.LEGACY:
+        return [*lines, f"{LEGACY_EVIDENCE_NOTE}.", ""]
+    lines.extend(_grounding_rows([summary.overall, *summary.by_level]))
+    provenance = [
+        case.case_id
+        for case in ordered(result.cases)
+        if set(case.summary.selected_rules) - set(case.summary.retrieved_rules)
+    ]
+    lines.append(
+        "Selected-but-not-retrieved (citation-provenance failures): "
+        + (_case_links(provenance, detailed) if provenance else "none")
+        + "."
+    )
+    lines.append("")
+    return lines
 
 
 def _check_code_cell(check_code: str) -> str:
@@ -1032,7 +1249,6 @@ def _observed(case: CaseEvaluationResult) -> list[str]:
         _bullet(
             "Actual outcome", _optional(case.actual_outcome.value if case.actual_outcome else None)
         ),
-        _bullet("Cited rule IDs", code_list(list(summary.cited_rules))),
     ]
     if any(
         value is not None
@@ -1063,6 +1279,44 @@ def _observed(case: CaseEvaluationResult) -> list[str]:
     return lines
 
 
+def _policy_evidence(case: CaseEvaluationResult) -> list[str]:
+    """Retrieved, agent-selected and verified/customer-facing rule IDs, never merged."""
+    if not ran_policy(case):
+        return []
+    lines = ["**Policy evidence**", ""]
+    if not has_evidence_separation(case):
+        return [
+            *lines,
+            f"{LEGACY_EVIDENCE_NOTE}. The stored `cited_rules` "
+            f"({code_list(list(case.summary.cited_rules))}) combine retrieved and selected "
+            "rules and are not split here.",
+            "",
+        ]
+    summary = case.summary
+    lines.extend(
+        [
+            _bullet(
+                "Retrieved rule IDs (candidates returned by `search_policy`)",
+                code_list(list(summary.retrieved_rules)),
+            ),
+            _bullet(
+                "Agent-selected rule IDs (`PolicyAgentResult.section_ids`)",
+                code_list(list(summary.selected_rules)),
+            ),
+            _bullet(
+                "Verified selected rule IDs (selected and proven retrieved)",
+                code_list(list(summary.verified_rules)),
+            ),
+            _bullet(
+                "Customer-facing citation rule IDs (verified selected evidence exposed)",
+                code_list(list(summary.cited_rules)),
+            ),
+            "",
+        ]
+    )
+    return lines
+
+
 def _trajectory(case: CaseEvaluationResult) -> list[str]:
     entries = case.summary.tool_trajectory
     if not entries:
@@ -1085,13 +1339,28 @@ def _labelled(label: str | None, value: str) -> str:
     return f"{escape(label)}: {value}" if label else value
 
 
-CITED_RULES_LABEL = "Actually cited"
+CITED_RULES_LABEL = "Agent-selected rules"
+_LEGACY_GROUNDING_LABELS = {
+    GROUNDING_UNSUPPORTED.code: (
+        "Supported rules (required + acceptable)",
+        "Unsupported rules in the stored cited set (retrieved + selected combined)",
+    ),
+    GROUNDING_MISSING_REQUIRED.code: (
+        "Required rules",
+        "Required rules missing from the stored cited set (retrieved + selected combined)",
+    ),
+}
 
 
 def _display_check(
     case: CaseEvaluationResult, check: CheckResult, definition: CheckDefinition | None
 ) -> tuple[object, object, str | None, str | None]:
-    """Markdown-only Expected/Actual values and labels; the check itself is never modified."""
+    """Markdown-only Expected/Actual values and labels; the check itself is never modified.
+
+    Grounding checks show the complete agent-selected set as Actual; retrieval candidates are
+    never the Actual value. Reports that predate the separation keep the stored subset under
+    labels that say it came from the combined `cited_rules`.
+    """
     expected_label = definition.expected_label if definition else None
     actual_label = definition.actual_label if definition else None
     expected: object = check.expected
@@ -1103,10 +1372,13 @@ def _display_check(
     ):
         # A single acceptable value reads as a plain value; alternatives stay a list.
         expected = expected[0]
-    cited = cited_rule_evidence(case, check)
-    if cited is None:
-        return expected, check.actual, expected_label, actual_label
-    return expected, cited, expected_label, CITED_RULES_LABEL
+    selected = selected_rule_evidence(case, check)
+    if selected is not None:
+        return expected, selected, expected_label, CITED_RULES_LABEL
+    legacy = _LEGACY_GROUNDING_LABELS.get(check.code)
+    if legacy is not None and ran_policy(case) and not has_evidence_separation(case):
+        return expected, check.actual, legacy[0], legacy[1]
+    return expected, check.actual, expected_label, actual_label
 
 
 def _failed_check_table(case: CaseEvaluationResult) -> list[str]:
@@ -1315,6 +1587,7 @@ def _supporting_details(case: CaseEvaluationResult, dataset_case: EvalCase | Non
             "table above still shows each evaluator's expected values."
         )
     lines.extend(["", "**Observed behavior**", "", *_observed(case), ""])
+    lines.extend(_policy_evidence(case))
     stages = case.summary.executed_stages
     lines.extend(
         [
@@ -1425,10 +1698,12 @@ def _check_reference() -> list[str]:
                     f"> For `{GROUNDING_UNSUPPORTED.code}`, the recorded Actual contains "
                     f"unsupported extra rules. For `{GROUNDING_MISSING_REQUIRED.code}`, it "
                     "contains required rules that were missing from the result. Detailed "
-                    "failed-case tables show "
-                    f"the complete cited-rule set instead (labelled {CITED_RULES_LABEL}) when the "
-                    "report recorded citations that reproduce the stored subset; otherwise they "
-                    "show the stored subset.",
+                    "failed-case tables show the complete agent-selected rule set instead "
+                    f"(labelled {CITED_RULES_LABEL}) when the report recorded it. Retrieval "
+                    "candidates are never the Actual value of a grounding check; they are "
+                    "listed separately under each case's policy evidence. Reports that "
+                    "predate retrieval/selection separation show the stored subset, whose "
+                    "`cited_rules` combined retrieved and selected rules.",
                     "",
                 ]
             )
@@ -1510,6 +1785,8 @@ def render(result: EvaluationRunResult, context: ReportContext) -> str:
     lines.extend(_overall(result, context))
     lines.extend(_levels(result))
     lines.extend(_categories(result))
+    lines.extend(_retrieval_section(result))
+    lines.extend(_grounding_section(result, detailed))
     lines.extend(_per_level_failures(result))
     lines.extend(_global_failures(result, cases, detailed))
     lines.extend(_runtime_errors(result, context, detailed))

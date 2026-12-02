@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from support_ops.agents.contracts import StageName
 from support_ops.evals.contracts import CaseEvaluationResult, CheckResult, EvaluationRunResult
 from support_ops.evals.evaluators import definitions
 from support_ops.evals.evaluators.definitions import (
@@ -93,33 +94,51 @@ def _rule_ids(value: object) -> set[str] | None:
     return set(value)
 
 
-def cited_rule_evidence(case: CaseEvaluationResult, check: CheckResult) -> list[str] | None:
-    """The complete cited-rule set to display for a grounding subset check, if trustworthy.
+_SEPARATION_FIELDS = frozenset({"retrieved_rules", "selected_rules", "verified_rules"})
+LEGACY_EVIDENCE_NOTE = "not available — this report predates retrieval/selection separation"
 
-    `grounding.unsupported` and `grounding.missing_required` store only a subset (unsupported
-    or missing rule IDs). The full set comes from the recorded `cited_rules` and is used only
-    when the report recorded that field and it reproduces the stored subset exactly. The
-    evaluator also scores Policy Agent section IDs and ignores IDs outside the rule catalog,
-    so the two can differ; the caller then falls back to the stored subset.
+
+def has_evidence_separation(case: CaseEvaluationResult) -> bool:
+    """True only when the report recorded retrieved, selected and verified rules separately.
+
+    Reports written before schema 3 parse with empty defaults; only fields that were actually
+    present count as evidence. Historical `cited_rules` combined retrieved and selected
+    rules and is never used to reconstruct either set.
+    """
+    return case.summary.model_fields_set >= _SEPARATION_FIELDS
+
+
+def ran_policy(case: CaseEvaluationResult) -> bool:
+    return StageName.POLICY.value in case.summary.executed_stages
+
+
+def required_rules(case: CaseEvaluationResult) -> set[str] | None:
+    check = find_check(case, definitions.GROUNDING_MISSING_REQUIRED.code)
+    return _rule_ids(check.expected) if check is not None else None
+
+
+def supported_rules(case: CaseEvaluationResult) -> set[str] | None:
+    """Required plus acceptable rule IDs, as recorded by the grounding evaluator."""
+    check = find_check(case, definitions.GROUNDING_UNSUPPORTED.code)
+    return _rule_ids(check.expected) if check is not None else None
+
+
+def selected_rule_evidence(case: CaseEvaluationResult, check: CheckResult) -> list[str] | None:
+    """The complete agent-selected rule set to display for a grounding check, if recorded.
+
+    `grounding.unsupported` and `grounding.missing_required` store only a subset. When the
+    report recorded the agent-selected rules separately, that complete set is shown next to
+    the check's expected set. Reports that predate the separation return None and keep the
+    stored subset; their `cited_rules` is never reinterpreted as selected evidence.
     """
     if check.code not in {
         definitions.GROUNDING_UNSUPPORTED.code,
         definitions.GROUNDING_MISSING_REQUIRED.code,
     }:
         return None
-    # A report written before `cited_rules` existed parses with an empty default; only a value
-    # that was actually present in the report counts as evidence.
-    if "cited_rules" not in case.summary.model_fields_set:
+    if not has_evidence_separation(case):
         return None
-    expected, stored = _rule_ids(check.expected), _rule_ids(check.actual)
-    if expected is None or stored is None:
-        return None
-    cited = set(case.summary.cited_rules)
-    if check.code == definitions.GROUNDING_UNSUPPORTED.code:
-        derived = cited - expected
-    else:
-        derived = expected - cited
-    return sorted(cited) if derived == stored else None
+    return sorted(case.summary.selected_rules)
 
 
 def find_check(case: CaseEvaluationResult, check_code: str) -> CheckResult | None:
@@ -278,31 +297,108 @@ def _selection_sentence(check: CheckResult) -> str:
     return sentence + "."
 
 
-def _grounding_sentence(case: CaseEvaluationResult, check: CheckResult) -> str:
+def _ids_text(items: Iterable[object]) -> str:
+    return ", ".join(f"`{item}`" for item in items)
+
+
+def _legacy_grounding_sentence(case: CaseEvaluationResult, check: CheckResult) -> str:
     missing = find_check(case, definitions.GROUNDING_MISSING_REQUIRED.code)
     unsupported = find_check(case, definitions.GROUNDING_UNSUPPORTED.code)
     extra = _as_list(unsupported.actual) if unsupported and not unsupported.passed else []
     missing_ids = _as_list(missing.actual) if missing and not missing.passed else []
     required = _as_list(missing.expected) if missing is not None else []
-    extra_text = ", ".join(f"`{item}`" for item in extra)
+    extra_text = _ids_text(extra)
+    note = ' (in this report "cited" combines retrieved and selected rules)'
     if missing_ids:
-        sentence = (
-            "Required policy rule(s) "
-            + ", ".join(f"`{item}`" for item in missing_ids)
-            + " were not cited"
-        )
+        sentence = f"Required policy rule(s) {_ids_text(missing_ids)} were not cited"
         if extra:
             sentence += f", and the result cited unsupported rule(s) {extra_text}"
-        return sentence + "."
+        return sentence + note + "."
     if extra and required:
         return (
-            "Required policy rule(s) "
-            + ", ".join(f"`{item}`" for item in required)
-            + f" were cited, but the result also cited unsupported rule(s) {extra_text}."
+            f"Required policy rule(s) {_ids_text(required)} were cited, but the result also "
+            f"cited unsupported rule(s) {extra_text}" + note + "."
         )
     if extra:
-        return f"The result cited unsupported rule(s) {extra_text}."
+        return f"The result cited unsupported rule(s) {extra_text}" + note + "."
     return _generic_sentence(check)
+
+
+def _grounding_sentence(case: CaseEvaluationResult, check: CheckResult) -> str:
+    if not has_evidence_separation(case):
+        return _legacy_grounding_sentence(case, check)
+    missing = find_check(case, definitions.GROUNDING_MISSING_REQUIRED.code)
+    unsupported = find_check(case, definitions.GROUNDING_UNSUPPORTED.code)
+    extra = _as_list(unsupported.actual) if unsupported and not unsupported.passed else []
+    missing_ids = _as_list(missing.actual) if missing and not missing.passed else []
+    retrieved = set(case.summary.retrieved_rules)
+    parts: list[str] = []
+    if missing_ids:
+        not_retrieved = [item for item in missing_ids if item not in retrieved]
+        retrieved_unselected = [item for item in missing_ids if item in retrieved]
+        text = f"The Policy Agent did not select required rule(s) {_ids_text(missing_ids)}"
+        details = []
+        if retrieved_unselected:
+            details.append(
+                f"{_ids_text(retrieved_unselected)} were retrieved but not selected "
+                "(agent-selection miss)"
+            )
+        if not_retrieved:
+            details.append(
+                f"{_ids_text(not_retrieved)} were not among the retrieved rule IDs (retrieval miss)"
+            )
+        parts.append(text + " (" + "; ".join(details) + ")")
+    if extra:
+        from_retrieval = [item for item in extra if item in retrieved]
+        unretrieved = [item for item in extra if item not in retrieved]
+        text = f"The Policy Agent selected unsupported rule(s) {_ids_text(extra)}"
+        details = []
+        if from_retrieval:
+            details.append(
+                f"{_ids_text(from_retrieval)} were retrieved candidates the agent selected "
+                "(agent-selection error)"
+            )
+        if unretrieved:
+            details.append(
+                f"{_ids_text(unretrieved)} were not returned by retrieval "
+                "(citation-provenance failure)"
+            )
+        parts.append(text + " (" + "; ".join(details) + ")")
+    if parts:
+        return "; ".join(parts) + "."
+    return _generic_sentence(check)
+
+
+def evidence_diagnostics(case: CaseEvaluationResult) -> list[str]:
+    """Retrieval noise and provenance facts from the separately recorded evidence sets.
+
+    Retrieval noise is scored by neither grounding check; a selected rule that retrieval did
+    not return is a citation-provenance failure. Nothing is inferred beyond those set facts.
+    """
+    if not ran_policy(case):
+        return []
+    if not has_evidence_separation(case):
+        if any(check.code.startswith("grounding.") for check in failed_checks(case)):
+            return [f"Evidence separation: {LEGACY_EVIDENCE_NOTE}."]
+        return []
+    lines: list[str] = []
+    retrieved = case.summary.retrieved_rules
+    selected = case.summary.selected_rules
+    supported = supported_rules(case)
+    if supported is not None:
+        noise = [item for item in retrieved if item not in supported and item not in selected]
+        if noise:
+            lines.append(
+                f"Retrieval noise: {_ids_text(noise)} (retrieved but not selected; unsupported "
+                "candidates that agent grounding does not score)."
+            )
+    unretrieved = [item for item in selected if item not in retrieved]
+    if unretrieved:
+        lines.append(
+            f"Citation provenance: selected rule(s) {_ids_text(unretrieved)} were not returned "
+            "by any admitted `search_policy` call."
+        )
+    return lines
 
 
 def _generic_sentence(check: CheckResult) -> str:
@@ -390,6 +486,7 @@ def diagnostic_summary(case: CaseEvaluationResult) -> list[str]:
             lines.append(_selection_sentence(selection))
     elif case.status == "failed" and not case.safety_violations:
         lines.append("No failing evaluator check is recorded for this case.")
+    lines.extend(evidence_diagnostics(case))
     for error_code in case.error_codes:
         description = RUN_ERROR_DESCRIPTIONS.get(error_code, "unknown run error code")
         lines.append(

@@ -4,6 +4,7 @@ Pure routing, parallel-merge, evidence-verification, and outcome-precedence logi
 calls, tool calls, provider calls, or database I/O happen here.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from support_ops.agents.contracts import (
@@ -118,6 +119,25 @@ def verify_policy(
     ):
         return RunErrorCode.UNVERIFIED_AGENT_OUTPUT
     return None
+
+
+def verified_policy_section_ids(
+    result: PolicyAgentResult | None, *, retrieved_section_ids: Collection[str]
+) -> tuple[str, ...]:
+    """The agent-selected sections that admitted retrieval proved, in the agent's order.
+
+    Fail closed: a SUFFICIENT result with any selected ID that was not retrieved verifies
+    nothing, matching ``verify_policy``. For other statuses unproven IDs are never exposed;
+    evaluations report them as a provenance failure."""
+    if result is None:
+        return ()
+    retrieved = set(retrieved_section_ids)
+    verified = tuple(item for item in result.section_ids if item in retrieved)
+    if result.status is PolicyEvidenceStatus.SUFFICIENT and len(verified) != len(
+        result.section_ids
+    ):
+        return ()
+    return verified
 
 
 def verify_resolution(kind: ResolutionKind, *, action_mode: bool) -> RunErrorCode | None:

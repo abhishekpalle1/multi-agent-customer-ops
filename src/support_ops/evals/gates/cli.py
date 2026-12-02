@@ -159,6 +159,13 @@ def preflight_checks(settings_factory: Callable[[], Settings]) -> list[GateCheck
             actual="set" if key is not None and key.get_secret_value().strip() else "missing",
         ),
         check(
+            "EMBEDDING_MODEL configured",
+            cfg,
+            bool(settings.embedding_model and settings.embedding_model.strip()),
+            expected="set (production-equivalent live retrieval)",
+            actual=settings.embedding_model or "missing",
+        ),
+        check(
             "tracing disabled",
             cfg,
             not settings.tracing_enabled,

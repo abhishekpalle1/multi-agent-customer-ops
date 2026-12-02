@@ -226,12 +226,14 @@ class OperationRunScope:
                 return result.output
         return None
 
-    def retrieved_section_ids(self, stage: StageName) -> set[str]:
-        sections: set[str] = set()
+    def retrieved_policy_section_ids(self, stage: StageName) -> tuple[str, ...]:
+        """Rule sections returned by admitted ``search_policy`` calls in ``stage``, first-seen
+        order. This is the retrieval candidate set, not a selection and not a citation."""
+        sections: dict[str, None] = {}
         for result in self._ok_results(stage):
             if isinstance(result.output, SearchPolicyOutput):
-                sections.update(result.output.section_ids)
-        return sections
+                sections.update(dict.fromkeys(result.output.section_ids))
+        return tuple(sections)
 
     def policy_evidence(self, stage: StageName) -> tuple[PolicyEvidence, ...]:
         """Evidence returned by successful policy tool calls in ``stage``, in capture order."""
