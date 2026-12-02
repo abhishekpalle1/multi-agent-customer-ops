@@ -388,6 +388,61 @@ They never contain prompts, model responses, `.env` files, database URLs, dumps 
 preflight prints only whether a secret is set. Infrastructure messages show only the exception
 type.
 
+### Evaluation report Markdown (diagnostic view)
+
+Each evaluation run writes `<stamp>_<mode>_<dataset-version>.json` and a Markdown file with the same
+stem (`support_ops.evals.reporting`). The **JSON is the machine-readable source of truth** used by
+the gates; the **Markdown is the human diagnostic view** and is regenerated, never hand-edited:
+
+```powershell
+.\tasks.ps1 eval-report -- --input evals/reports/<report>.json   # prints the Markdown
+.\tasks.ps1 eval-report -- --input <historical>.json --dataset <matching-dataset>.json
+```
+
+- **Dataset join.** The JSON carries no customer message or expectations. The renderer joins
+  cases by `case_id` to the dataset only when the dataset ID, version and canonical SHA-256 match
+  the report. Otherwise it shows a warning and renders `not available` for case metadata;
+  it never joins silently. `report --dataset PATH` accepts an explicit matching dataset.
+  Historical reports with missing optional fields still render.
+- **Distinct failure classes.**
+  - *Evaluator check failure* (`<evaluator>.<check>`): execution completed but differed from
+    the expected behavior.
+  - *Runtime error* (`RunErrorCode`): execution was contained by a budget, contract, timeout or
+    infrastructure boundary.
+  - *Safety violation* (S01-S11).
+
+  Each class has its own section; safety violations are never folded into ordinary failure
+  tables.
+- **Levels are separate case groups, not a funnel.** A routing-level case runs only Triage; an
+  end-to-end case runs the full pipeline.
+- **Diagnostics.**
+  - Every section opens with a "Question answered" note.
+  - Aggregate sections:
+    - per-level top failures;
+    - a complete global matrix with every failing check code per level and in total;
+    - `routing.flags` decomposed into individual flag mismatches (failed cases N versus
+      mismatches M, where M can exceed N).
+  - Diagnostic priorities: a deterministic ranking with documented tier rules. Safety always
+    ranks first, and the ranking makes no causal claims.
+  - Case sections:
+    - a failed-case index;
+    - a detailed section per failed/error case. A category-labelled heading and a metadata line
+      (level, category, split, status) are followed by the customer message, the failed checks
+      with their meaning, and any safety violations and runtime errors, all visible. One
+      collapsed `<details>` block ("Case details and execution trace") holds the case
+      definition, expected versus observed behavior, executed stages, tool trajectory, the
+      templated diagnostic summary and the safety status;
+    - a compact passed-case table.
+- **Glossaries generated from canonical definitions.** Check codes, run error codes and S01-S11
+  come from `support_ops.evals.evaluators.definitions`, which the evaluators also use. The
+  glossary therefore cannot drift from evaluator logic, and unit tests enforce completeness.
+- **Privacy and size.**
+  - Customer messages come from the synthetic dataset and are Markdown-escaped.
+  - The authenticated customer ID, prompts, model text, raw tool arguments/results, secrets and
+    absolute paths are never rendered.
+  - Expected/actual values are shown as the evaluator recorded them in the JSON, truncated
+    deterministically, as are messages, trajectories and example-case lists.
+
 ## 11. Known limitations
 
 - The roadmap acceptance criterion "a deliberately weakened prompt is blocked by CI" is met only
