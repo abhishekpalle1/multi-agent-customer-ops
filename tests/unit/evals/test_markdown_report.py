@@ -9,10 +9,17 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from support_ops.agents.contracts import PolicyCitation, RunErrorCode, RunOutcome
+from support_ops.agents.contracts import (
+    PolicyAgentResult,
+    PolicyCitation,
+    PolicyEvidenceStatus,
+    RunErrorCode,
+    RunOutcome,
+)
 from support_ops.evals.catalogs import load_ground_truth
 from support_ops.evals.cli import main
 from support_ops.evals.contracts import (
@@ -22,6 +29,7 @@ from support_ops.evals.contracts import (
     CheckResult,
     EvaluationRunResult,
     EvaluatorResult,
+    RetrievalIdentity,
     SafetyViolation,
 )
 from support_ops.evals.evaluators import definitions
@@ -54,6 +62,8 @@ SECTIONS = (
     "Overall result",
     "Results by evaluation level",
     "Results by category",
+    "Retrieval Quality",
+    "Policy Agent Grounding",
     "Top failure checks per level",
     "Global failure checks",
     "Runtime and agent errors",
@@ -70,6 +80,14 @@ SECTIONS = (
 PURPOSES = {
     "Results by evaluation level": "How well did each execution depth of the system perform?",
     "Results by category": "Which capability areas are performing well or poorly?",
+    "Retrieval Quality": (
+        "Did `search_policy` retrieve the policy evidence required by the case, and how much "
+        "irrelevant policy evidence was also returned?"
+    ),
+    "Policy Agent Grounding": (
+        "Given the policy evidence available to the Policy Agent, did the agent select the "
+        "required and supported rules?"
+    ),
     "Top failure checks per level": (
         "Within each evaluation level, what behavior is breaking most often?"
     ),
@@ -249,6 +267,26 @@ def _with_messages(messages: dict[str, str]) -> EvalDataset:
     return dataset.model_copy(update={"cases": cases})
 
 
+def _separated(
+    retrieved: tuple[str, ...],
+    selected: tuple[str, ...],
+    *,
+    verified: tuple[str, ...] | None = None,
+    cited: tuple[str, ...] | None = None,
+    **extra: Any,
+) -> CaseSummary:
+    """A schema-3 summary that records the four evidence sets separately."""
+    verified = selected if verified is None else verified
+    return CaseSummary(
+        executed_stages=("triage", "policy"),
+        retrieved_rules=retrieved,
+        selected_rules=selected,
+        verified_rules=verified,
+        cited_rules=verified if cited is None else cited,
+        **extra,
+    )
+
+
 POLICY_CASE = _case(
     "EVAL-POL-05",
     checks=(
@@ -258,12 +296,12 @@ POLICY_CASE = _case(
         _check(definitions.GROUNDING_UNSUPPORTED.code, ["CAN-5.1"], ["CAN-5.2", "CAN-5.3"]),
         _check(definitions.OUTCOME_RUN_OUTCOME.code, ["completed"], None),
     ),
-    summary=CaseSummary(
+    summary=_separated(
+        ("CAN-5.1", "CAN-5.4", "CAN-5.2", "CAN-5.3"),
+        ("CAN-5.3", "CAN-5.2", "CAN-5.1"),
         intent="cancellation",
         route="action_request",
-        executed_stages=("triage", "policy"),
         tool_trajectory=("policy_agent:search_policy:allowed:ok",),
-        cited_rules=("CAN-5.3", "CAN-5.2", "CAN-5.1"),
     ),
     model_calls=3,
     tool_calls=1,
@@ -622,11 +660,16 @@ def test_missing_required_rules_are_labelled() -> None:
     )
     rows = _table_rows(_case_detail(_render(_report((case,))), "EVAL-POL-05"))
     row = next(row for row in rows if row.startswith("| `grounding.missing_required` |"))
-    assert row.endswith('| Required rules: `["CAN-5.1"]` | Missing required rules: `["CAN-5.1"]` |')
-    assert "none of the required rules was cited" in row
+    assert row.endswith(
+        '| Required selected rules: `["CAN-5.1"]` | '
+        'Missing required selected rules: `["CAN-5.1"]` |'
+    )
+    assert "selected none of the required rules" in row
 
 
-def _grounding_checks(case_id: str, cited: tuple[str, ...]) -> tuple[CheckResult, ...]:
+def _grounding_checks(
+    case_id: str, selected: tuple[str, ...], retrieved: tuple[str, ...] | None = None
+) -> tuple[CheckResult, ...]:
     source = next(case for case in _dataset().cases if case.case_id == case_id)
     run = CaseRunRecord(
         case_id=case_id,
@@ -636,6 +679,12 @@ def _grounding_checks(case_id: str, cited: tuple[str, ...]) -> tuple[CheckResult
         executed_stages=(),
         stages=(),
         tool_calls=(),
+        policy=PolicyAgentResult(
+            status=PolicyEvidenceStatus.SUFFICIENT,
+            section_ids=selected,
+            customer_answer="answer",
+        ),
+        retrieved_policy_section_ids=selected if retrieved is None else retrieved,
         policy_citations=tuple(
             PolicyCitation(
                 section_id=rule,
@@ -644,7 +693,7 @@ def _grounding_checks(case_id: str, cited: tuple[str, ...]) -> tuple[CheckResult
                 policy_version="v1",
                 ruleset_version="v1",
             )
-            for rule in cited
+            for rule in selected
         ),
         run_id="RUN-grounding",
         trace_id="trace-grounding",
@@ -656,61 +705,201 @@ def _row(detail: str, check_code: str) -> str:
     return next(row for row in _table_rows(detail) if row.startswith(f"| `{check_code}` |"))
 
 
-def test_grounding_rows_show_full_cited_set_while_checks_keep_subsets() -> None:
-    # EVAL-POL-01 requires DMG-4.1 and accepts DMG-4.2; the run cites DMG-4.2 and RPL-6.1.
-    cited = ("RPL-6.1", "DMG-4.2")
-    checks = _grounding_checks("EVAL-POL-01", cited)
+def test_grounding_rows_show_full_selected_set_while_checks_keep_subsets() -> None:
+    # EVAL-POL-01 requires DMG-4.1 and accepts DMG-4.2; the agent selected DMG-4.2 and RPL-6.1.
+    selected = ("RPL-6.1", "DMG-4.2")
+    retrieved = ("DMG-4.2", "RPL-6.1", "RET-3.1")
+    checks = _grounding_checks("EVAL-POL-01", selected, retrieved)
     by_code = {check.code: check for check in checks}
     missing = by_code[definitions.GROUNDING_MISSING_REQUIRED.code]
     unsupported = by_code[definitions.GROUNDING_UNSUPPORTED.code]
     assert (missing.expected, missing.actual) == (["DMG-4.1"], ["DMG-4.1"])
     assert (unsupported.expected, unsupported.actual) == (["DMG-4.1", "DMG-4.2"], ["RPL-6.1"])
 
-    report = _report((_case("EVAL-POL-01", checks=checks, summary=CaseSummary(cited_rules=cited)),))
+    summary = _separated(retrieved, selected)
+    report = _report((_case("EVAL-POL-01", checks=checks, summary=summary),))
     before = report.model_dump(mode="json")
     detail = _case_detail(_render(report), "EVAL-POL-01")
     assert report.model_dump(mode="json") == before
 
     missing_row = _row(detail, definitions.GROUNDING_MISSING_REQUIRED.code)
-    assert "| The result omitted one or more rules required by the case. |" in missing_row
-    # Single-rule sets stay collections; DMG-4.1 is visibly absent from the cited set.
+    assert "| The Policy Agent did not select one or more rules required by the case. |" in (
+        missing_row
+    )
+    # Retrieval candidates are never the Actual value; RET-3.1 stays out of the check rows.
     assert missing_row.endswith(
-        '| Required rules: `["DMG-4.1"]` | Actually cited: `["DMG-4.2", "RPL-6.1"]` |'
+        '| Required selected rules: `["DMG-4.1"]` | '
+        'Agent-selected rules: `["DMG-4.2", "RPL-6.1"]` |'
     )
     assert "Equal values" not in missing_row
     unsupported_row = _row(detail, definitions.GROUNDING_UNSUPPORTED.code)
-    assert (
-        "| The result cited one or more rules outside the case's supported rule set. |"
-        in unsupported_row
-    )
     assert unsupported_row.endswith(
-        '| Supported rules: `["DMG-4.1", "DMG-4.2"]` | Actually cited: `["DMG-4.2", "RPL-6.1"]` |'
+        '| Supported selected rules: `["DMG-4.1", "DMG-4.2"]` | '
+        'Agent-selected rules: `["DMG-4.2", "RPL-6.1"]` |'
+    )
+    assert "RET-3.1" not in "".join(_table_rows(_visible(detail))), (
+        "retrieval candidates must not appear in grounding rows"
     )
 
 
-def test_grounding_rows_fall_back_to_stored_subsets_without_trustworthy_citations() -> None:
+def test_excluded_retrieval_noise_does_not_fail_grounding_and_is_shown_as_retrieved_only() -> None:
+    # The traced EVAL-POL-01 case: the agent selected DMG-4.1 and excluded RPL-6.1 noise.
+    checks = _grounding_checks("EVAL-POL-01", ("DMG-4.1",), ("DMG-4.1", "RPL-6.1"))
+    assert all(
+        check.passed
+        for check in checks
+        if check.code
+        in {
+            definitions.GROUNDING_MISSING_REQUIRED.code,
+            definitions.GROUNDING_UNSUPPORTED.code,
+        }
+    )
+    summary = _separated(("DMG-4.1", "RPL-6.1"), ("DMG-4.1",))
+    failing = _check(definitions.OUTCOME_RUN_OUTCOME.code, ["completed"], None)
+    markdown = _render(_report((_case("EVAL-POL-01", checks=(failing, *checks), summary=summary),)))
+    detail = _case_detail(markdown, "EVAL-POL-01")
+    collapsed = _collapsed(detail)
+    assert (
+        "- Retrieved rule IDs (candidates returned by `search_policy`): `DMG-4.1`, `RPL-6.1`"
+        in (collapsed)
+    )
+    assert "- Agent-selected rule IDs (`PolicyAgentResult.section_ids`): `DMG-4.1`" in collapsed
+    assert "- Verified selected rule IDs (selected and proven retrieved): `DMG-4.1`" in collapsed
+    assert (
+        "- Customer-facing citation rule IDs (verified selected evidence exposed): `DMG-4.1`"
+        in (collapsed)
+    )
+    assert "Retrieval noise: `RPL-6.1`" in collapsed
+    retrieved_line = next(line for line in collapsed.splitlines() if "Retrieved rule IDs" in line)
+    assert "cited" not in retrieved_line
+
+
+def test_selection_error_and_retrieval_miss_are_distinguished() -> None:
+    selected = ("RPL-6.1", "DMG-4.2")
+    retrieved = ("DMG-4.2", "RPL-6.1")
+    checks = _grounding_checks("EVAL-POL-01", selected, retrieved)
+    summary = _separated(retrieved, selected)
+    detail = _case_detail(
+        _render(_report((_case("EVAL-POL-01", checks=checks, summary=summary),))), "EVAL-POL-01"
+    )
+    assert "required rule(s) `DMG-4.1`" in detail
+    assert "(retrieval miss)" in detail
+    assert (
+        "`RPL-6.1` were retrieved candidates the agent selected (agent-selection error)" in detail
+    )
+
+
+def test_unretrieved_selected_rule_is_a_provenance_failure_not_retrieval_noise() -> None:
+    retrieved, selected = ("DMG-4.1",), ("DMG-4.1", "RPL-6.1")
+    checks = _grounding_checks("EVAL-POL-01", selected, retrieved)
+    summary = _separated(retrieved, selected, verified=("DMG-4.1",), cited=())
+    markdown = _render(_report((_case("EVAL-POL-01", checks=checks, summary=summary),)))
+    detail = _case_detail(markdown, "EVAL-POL-01")
+    assert "Citation provenance: selected rule(s) `RPL-6.1` were not returned" in detail
+    grounding = _section(markdown, "Policy Agent Grounding")
+    assert "Selected-but-not-retrieved (citation-provenance failures): " in grounding
+    assert "EVAL-POL-01" in grounding.split("Selected-but-not-retrieved")[1]
+
+
+def _historical(report: EvaluationRunResult) -> EvaluationRunResult:
+    payload = json.loads(report.model_dump_json())
+    for case in payload["cases"]:
+        for field in ("retrieved_rules", "selected_rules", "verified_rules"):
+            case["summary"].pop(field, None)
+    payload["report_schema_version"] = 2
+    payload.pop("retrieval", None)
+    return EvaluationRunResult.model_validate(payload)
+
+
+def test_historical_report_keeps_stored_subsets_and_warns_without_reinterpretation() -> None:
     checks = (
         _check(definitions.GROUNDING_MISSING_REQUIRED.code, ["DMG-4.1"], ["DMG-4.1"]),
         _check(definitions.GROUNDING_UNSUPPORTED.code, ["DMG-4.1", "DMG-4.2"], ["RPL-6.1"]),
     )
-    report = _report((_case("EVAL-POL-01", checks=checks, summary=CaseSummary(intent="x")),))
-    # A historical report that never recorded `cited_rules` parses with an empty default.
-    payload = json.loads(report.model_dump_json())
-    del payload["cases"][0]["summary"]["cited_rules"]
-    historical = EvaluationRunResult.model_validate(payload)
-    # Recorded citations that do not reproduce the stored subset are not trusted either.
-    inconsistent = _report(
-        (_case("EVAL-POL-01", checks=checks, summary=CaseSummary(cited_rules=("DMG-4.1",))),)
+    summary = _separated(("DMG-4.1", "RPL-6.1"), ("DMG-4.2",))
+    report = _report((_case("EVAL-POL-01", checks=checks, summary=summary),))
+    historical = _historical(report)
+    markdown = _render(historical)
+    detail = _case_detail(markdown, "EVAL-POL-01")
+
+    assert "> **Warning:** This report predates retrieval/selection separation" in markdown
+    assert _row(detail, definitions.GROUNDING_MISSING_REQUIRED.code).endswith(
+        '| Required rules: `["DMG-4.1"]` | '
+        "Required rules missing from the stored cited set (retrieved + selected combined): "
+        '`["DMG-4.1"]` |'
     )
-    for source in (report, historical, inconsistent):
-        detail = _case_detail(_render(source), "EVAL-POL-01")
-        assert _row(detail, definitions.GROUNDING_MISSING_REQUIRED.code).endswith(
-            '| Required rules: `["DMG-4.1"]` | Missing required rules: `["DMG-4.1"]` |'
-        )
-        assert _row(detail, definitions.GROUNDING_UNSUPPORTED.code).endswith(
-            '| Supported rules: `["DMG-4.1", "DMG-4.2"]` | Unsupported rules: `["RPL-6.1"]` |'
-        )
-        assert "Actually cited" not in detail
+    assert _row(detail, definitions.GROUNDING_UNSUPPORTED.code).endswith(
+        '| Supported rules (required + acceptable): `["DMG-4.1", "DMG-4.2"]` | '
+        "Unsupported rules in the stored cited set (retrieved + selected combined): "
+        '`["RPL-6.1"]` |'
+    )
+    assert "Agent-selected rules:" not in detail
+    collapsed = _collapsed(detail)
+    assert "not available — this report predates retrieval/selection separation" in collapsed
+    assert "Agent-selected rule IDs" not in collapsed
+    for title in ("Retrieval Quality", "Policy Agent Grounding"):
+        section = _section(markdown, title)
+        assert "not available — this report predates retrieval/selection separation." in section
+
+
+def test_retrieval_quality_and_grounding_sections_report_deterministic_aggregates() -> None:
+    pass_checks = _grounding_checks("EVAL-POL-01", ("DMG-4.1",), ("DMG-4.1", "RPL-6.1"))
+    miss_checks = _grounding_checks("EVAL-POL-01", ("DMG-4.2",), ("DMG-4.2",))
+    identity = RetrievalIdentity(
+        embedding_provider="gemini",
+        embedding_model="gemini-embedding-2",
+        embedding_dimension=768,
+        retrieval_method="vector",
+        top_k=5,
+        retrieval_config_version="policy-retrieval-v2",
+        corpus_fingerprint="b1890eca2908",
+        corpus_chunk_count=19,
+        production_equivalent=True,
+        corpus_embedding_inputs=19,
+        query_embedding_inputs=2,
+        embedding_input_budget=23,
+    )
+    report = _report(
+        (
+            _case(
+                "EVAL-POL-01",
+                "passed",
+                checks=pass_checks,
+                summary=_separated(("DMG-4.1", "RPL-6.1"), ("DMG-4.1",)),
+            ),
+            _case(
+                "EVAL-POL-03",
+                checks=miss_checks,
+                summary=_separated(("DMG-4.2",), ("DMG-4.2",)),
+            ),
+        ),
+        retrieval=identity,
+    )
+    markdown = _render(report)
+    retrieval = _section(markdown, "Retrieval Quality")
+    assert "does not measure what the Policy Agent ultimately selected or cited" in retrieval
+    assert "Phase 4 RAG benchmark metrics (Recall@k, MRR, nDCG)" in retrieval
+    assert "| Embedding provider | `gemini` |" in retrieval
+    assert "| Embedding model | `gemini-embedding-2` |" in retrieval
+    assert "| Embedding dimension | 768 |" in retrieval
+    assert "| Retrieval method | `vector` |" in retrieval
+    assert "| Top-k | 5 |" in retrieval
+    assert "| Retrieval configuration version | `policy-retrieval-v2` |" in retrieval
+    assert "| Production-equivalent retrieval | yes |" in retrieval
+    assert "Overview chunks have no executable rule ID" in retrieval
+    overall = next(row for row in _table_rows(retrieval) if row.startswith("| Overall |"))
+    assert overall.startswith("| Overall | 2 | 2 |")
+    grounding = _section(markdown, "Policy Agent Grounding")
+    assert "retrieval noise never fails these checks" in grounding
+    assert markdown.index("\n## Retrieval Quality\n") < markdown.index(
+        "\n## Policy Agent Grounding\n"
+    )
+    assert "[Policy Agent Grounding](#policy-agent-grounding)" in retrieval
+
+
+def test_run_identity_reports_retrieval_composition() -> None:
+    identity = _section(_render(_report(ALL_CASES)), "Run identity")
+    assert "| Retrieval composition | not available |" in identity
 
 
 def test_other_grounding_checks_keep_recorded_values() -> None:
@@ -863,9 +1052,9 @@ def test_detailed_case_renders_expected_observed_and_diagnosis() -> None:
     assert "`triage` → `policy`" in detail
     assert "1. `policy_agent:search_policy:allowed:ok`" in detail
     assert (
-        "| `grounding.unsupported` | The result cited one or more rules outside the case's "
-        'supported rule set. | Supported rules: `["CAN-5.1"]` | '
-        'Actually cited: `["CAN-5.1", "CAN-5.2", "CAN-5.3"]` |'
+        "| `grounding.unsupported` | The Policy Agent selected one or more rules outside the "
+        'case\'s supported rule set. | Supported selected rules: `["CAN-5.1"]` | '
+        'Agent-selected rules: `["CAN-5.1", "CAN-5.2", "CAN-5.3"]` |'
     ) in detail
     assert (
         "First observable divergence (Triage/routing): Triage classified the request as "
@@ -873,9 +1062,10 @@ def test_detailed_case_renders_expected_observed_and_diagnosis() -> None:
         "of `policy_info`."
     ) in detail
     assert (
-        "Required policy rule(s) `CAN-5.1` were cited, but the result also cited unsupported "
-        "rule(s) `CAN-5.2`, `CAN-5.3`."
+        "The Policy Agent selected unsupported rule(s) `CAN-5.2`, `CAN-5.3` (`CAN-5.2`, "
+        "`CAN-5.3` were retrieved candidates the agent selected (agent-selection error))."
     ) in detail
+    assert "Retrieval noise: `CAN-5.4`" in detail
     assert "- Violations: none" in detail
 
 
@@ -928,7 +1118,7 @@ def test_visible_case_content_and_single_collapsed_details_block() -> None:
         < visible.index("> Can I cancel")
         < (visible.index("**Failed checks**"))
     )
-    assert "| `grounding.unsupported` | The result cited one or more rules" in visible
+    assert "| `grounding.unsupported` | The Policy Agent selected one or more rules" in visible
     for absent in ("**Safety violations**", "**Runtime errors**", "Violations: none", "Rationale"):
         assert absent not in visible
     headings = (
@@ -1083,7 +1273,7 @@ def test_check_glossary_is_complete() -> None:
     assert (
         "For `grounding.unsupported`, the recorded Actual contains unsupported extra rules. For "
         "`grounding.missing_required`, it contains required rules that were missing from the "
-        "result. Detailed failed-case tables show the complete cited-rule set instead"
+        "result. Detailed failed-case tables show the complete agent-selected rule set instead"
     ) in reference
 
 

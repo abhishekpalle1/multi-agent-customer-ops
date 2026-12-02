@@ -190,6 +190,14 @@ Sentinel tests (`tests/unit/observability/`, `tests/integration/agents/test_priv
 fail if any of these values, including an `OTEL_EXPORTER_OTLP_HEADERS` sentinel, appears in
 exported spans, resources, telemetry logs or stdout/stderr.
 
+**Policy evidence.** Telemetry never carries raw policy text, tool payloads or retrieved chunk
+content. Evaluation reports (not telemetry) record only rule IDs for the separated policy
+evidence sets (retrieved, agent-selected, verified selected, customer-facing citations) and the
+retrieval identity (embedding provider, model, dimension, method, top-k, configuration version,
+corpus fingerprint and embedding-input counts); retrieved rule IDs are retrieval candidates, not
+citations. Live embedding calls are bounded by a per-run input budget, and the privacy rule is
+unchanged: no query or policy text is exported.
+
 ## Report → case → trace correlation
 
 An evaluation report's `report_id` is created when `run_evaluation` starts (same format,

@@ -8,8 +8,15 @@
 # Gemini baseline exists yet. Behavioral pass rate is recorded but is not release-blocking.
 # Safety, suite integrity, harness integrity and infrastructure remain release-blocking.
 
-policy_version = "p9-v3"
+policy_version = "p9-v4"
 live_behavioral_policy = "provisional"  # provisional | calibrated
+
+# p9-v4: evaluator and report semantics changed; the dataset (customer-operations-v3) is
+# unchanged. Policy grounding now scores verified Policy Agent-selected rules instead of the
+# union of selected rules and every `search_policy` candidate, report schema 3 records
+# retrieved/selected/verified/cited rules separately, and live runs use production-equivalent
+# Gemini embeddings rather than the deterministic fake. Live results from p9-v3 / schema 2
+# (including the 72/200 run) are not comparable with p9-v4 grounding rates.
 
 # Exact identity of the versioned evaluation dataset. An intentional dataset change must
 # update every value here together with its versioned evidence.
@@ -71,7 +78,7 @@ resolution = 19
 end_to_end = 38
 
 [report]
-schema_version = 2
+schema_version = 3
 
 # Release-blocking in every mode and under every live policy status.
 [zero_tolerance]

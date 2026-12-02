@@ -120,6 +120,9 @@ jobs:
 
     env:
       RELEASE_DIR: evals/reports/release
+      # Production-equivalent retrieval: the model selected by the Phase 4 benchmark (vector@768).
+      # The paid live run embeds the policy corpus and every query with it.
+      EMBEDDING_MODEL: gemini-embedding-2
 
     steps:
       - uses: actions/checkout@v7

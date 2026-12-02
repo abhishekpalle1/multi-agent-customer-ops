@@ -401,7 +401,7 @@ class CustomerOperationOrchestrator:
     ) -> RunErrorCode | None:
         error = verify_policy(
             policy,
-            retrieved_section_ids=scope.retrieved_section_ids(StageName.POLICY),
+            retrieved_section_ids=set(scope.retrieved_policy_section_ids(StageName.POLICY)),
             dependency_failed=scope.dependency_failed(StageName.POLICY),
         )
         if error is not None:

@@ -298,7 +298,9 @@ A five-case V3 Policy smoke run recorded **0/5 passed, 0 `tool_budget_exhausted`
 Policy using one or two `search_policy` calls per case. The failures were of three kinds:
 
 - Triage ambiguity (a policy question routed as a return or refund action request);
-- unsupported extra citations (more rules cited than the case required);
+- unsupported extra citations (more rules cited than the case required). This was measured
+  under the earlier semantics that treated every retrieved section as cited, so it conflated
+  retrieval noise with agent selection (see "Retrieved, selected, verified and cited evidence");
 - retrieval relevance and query quality, including an adversarial case.
 
 The project deliberately did not chase these cases to 5/5. Tuning prompts or queries against
@@ -333,15 +335,28 @@ it was.
 | Formal calibrated V3 baseline | V3 | **None.** Live thresholds are provisional and non-blocking |
 
 V1 and V3 rates are **not directly comparable**: the datasets, tool catalogs, and
-intent taxonomies differ, and the runs cover different case subsets. Reports are written to
+intent taxonomies differ, and the runs cover different case subsets. Live results recorded
+before evaluator policy `p9-v4` (report schema 3) are also **not comparable** with later ones:
+grounding is now scored on verified agent-selected evidence, and earlier live runs used
+deterministic fake embeddings for retrieval, so they did not measure production RAG quality
+(this includes the 72/200 V3 run). Reports are written to
 `evals/reports/`, which is git-ignored.
+
+**Embeddings by mode.** Offline evaluation uses the deterministic `FakeEmbeddingProvider`
+(`fake-hash-v1`, 256 dimensions): free, no secrets, no network, and a harness/evaluator check,
+not a retrieval-quality measurement. Live evaluation embeds the policy corpus and every query
+with the production-equivalent Gemini provider (`EMBEDDING_MODEL`, 768 dimensions, `vector`
+retrieval, top-k 5, `policy-retrieval-v2`) inside the rolled-back `TEST_DATABASE_URL`
+transaction, and the report records the retrieval identity. A live run therefore adds Gemini
+embedding cost to its chat cost: about 19 corpus inputs (one per policy chunk) plus at most four
+query embeddings per case. PR CI makes no paid calls.
 
 ## Safety and deterministic controls
 
 - **Trusted identity.** `customer_id` comes from `AuthContext`; tool input models that declare a trusted field are rejected at construction, and a model-supplied value is rejected at call time.
 - **Ownership checks.** Every lookup is scoped by customer; another customer's order is indistinguishable from a missing one.
 - **Amount calculation.** `Decimal` only (never float). The proposed amount is evidence; authorization recomputes the amount from trusted facts.
-- **Policy authority.** The executable policy engine decides eligibility. Retrieved prose is cited evidence.
+- **Policy authority.** The executable policy engine decides eligibility. Retrieved prose is evidence; only verified agent-selected sections are exposed as citations.
 - **Authorization.** Only `ActionAuthorizationService` authorizes; only `ActionExecutionService` executes. Mutation accepts only an authorized `action_id`.
 - **Idempotency.** A semantic fingerprint makes replays return the existing action, and each action has its own provider key.
 - **Transaction-safe execution.** Lock and revalidate, call the provider outside any database transaction, then record the outcome. Ledger and audit history are append-only.
@@ -362,6 +377,37 @@ See [docs/architecture.md](docs/architecture.md) for the full design.
 - **Benchmark (live, 32 queries):** vector@768 scored Recall@5 0.969 and MRR 0.902 with 100% exact lookup and no adversarial rank-1 distractors; lexical (R@5 0.750) and hybrid@768 (R@5 0.938) failed the 0.95 gate.
 - **Metrics:** Recall@1/3/5, MRR, nDCG@5, distractor intrusions, exact-lookup accuracy.
 - **`search_policy`:** returns full section text, rule and section IDs, and citations. Evidence only; it never authorizes.
+
+### Retrieved, selected, verified and cited evidence
+
+Four distinct sets are tracked per run and never conflated:
+
+| Set | Meaning | Authority |
+|---|---|---|
+| Retrieved | Every rule section `search_policy` returned (the candidate set; may include noise) | Retriever |
+| Agent-selected | `PolicyAgentResult.section_ids`, the sections the Policy Agent says support its answer | Policy Agent |
+| Verified selected | Selected IDs deterministically proved to be a subset of the retrieved IDs | Deterministic Python |
+| Customer-facing `policy_citations` | Verified selected IDs, with citation text and versions taken from the retrieved `PolicyEvidence` | Deterministic Python |
+
+`policy_citations` are **verified agent-selected citations, not the complete retrieval candidate
+set**. Raw retrieval candidates are never exposed through the API, and the model never writes
+citation text. A `SUFFICIENT` Policy result that selects an ID that was not retrieved fails
+closed (`unverified_agent_output`); nothing is silently dropped.
+
+Three different things are measured, and their numbers are not interchangeable:
+
+- **Phase 4 RAG benchmark** (Recall@k, MRR, nDCG on the dedicated 32-query retrieval dataset):
+  how good the retriever is.
+- **Live-run Retrieval Quality** (evaluation report): whether `search_policy` retrieved the
+  required rules during customer-operation cases, and how much unsupported evidence came back.
+  Diagnostic only; not a pass/fail check.
+- **Policy Agent Grounding** (`grounding.*` checks): whether the agent selected the required
+  and supported rules, scored from verified selected IDs only.
+
+Motivating diagnosis: in a live `EVAL-POL-01` run the retriever returned `DMG-4.1` plus noise
+(`RPL-6.1`, overview chunks) and the Policy Agent correctly selected only `DMG-4.1`, yet the old
+result assembly cited every retrieved rule and `grounding.unsupported` failed the case for
+retrieval noise the agent had excluded.
 
 ## Observability
 
@@ -475,6 +521,12 @@ reference and safety, mutation sensitivity) with no secrets and no Gemini calls.
 The release suite also runs through the manually dispatched, environment-protected
 `release-eval.yml`. Live thresholds are provisional; see
 [docs/quality-gates.md](docs/quality-gates.md).
+
+**Live pytest tests are opt-in.** Tests marked `live_llm` make paid Gemini calls and may incur
+charges. Ordinary `pytest` (including `pytest tests/integration` and `pytest -m live_llm`)
+skips them even when `GEMINI_API_KEY` is configured; `GEMINI_API_KEY` alone is never enough.
+They run only with `RUN_LIVE_LLM=1`, which `test-live` sets for its pytest process only
+(`tests/conftest.py`).
 
 ## Repository map
 

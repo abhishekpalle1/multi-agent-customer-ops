@@ -66,11 +66,14 @@ def build_eval_services(
     clock: Clock,
     ids: IdGenerator,
     fakes: FakeProviders,
+    embedding_provider: EmbeddingProvider | None = None,
 ) -> tuple[ToolServices, ToolRegistry]:
+    """``embedding_provider`` embeds `search_policy` queries and must match the identity the
+    corpus was ingested with; the deterministic fake is the default for offline/unit use."""
     factory = joined_session_factory(connection)
     retrieval = PolicyRetrievalService(
         shared_connection(connection),
-        embedding_provider=FakeEmbeddingProvider(256),
+        embedding_provider=embedding_provider or FakeEmbeddingProvider(256),
         clock=clock,
     )
     services = build_tool_services(

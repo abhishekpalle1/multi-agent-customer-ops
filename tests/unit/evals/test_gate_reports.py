@@ -17,6 +17,7 @@ from support_ops.evals.contracts import (
     CaseEvaluationResult,
     CaseSummary,
     EvaluationRunResult,
+    RetrievalIdentity,
     SafetyViolation,
 )
 from support_ops.evals.gates.checks import live_gate, offline_gate
@@ -35,6 +36,17 @@ from support_ops.evals.scoring import summarize_metrics
 
 MODEL = "gemini-3.5-flash-lite"
 INFRA = frozenset({"model_unavailable", "model_timeout", "dependency_unavailable"})
+PRODUCTION_RETRIEVAL = RetrievalIdentity(
+    embedding_provider="gemini",
+    embedding_model="gemini-embedding-2",
+    embedding_dimension=768,
+    retrieval_method="vector",
+    top_k=5,
+    retrieval_config_version="policy-retrieval-v2",
+    corpus_fingerprint="b1890eca2908",
+    corpus_chunk_count=19,
+    production_equivalent=True,
+)
 
 
 @cache
@@ -112,7 +124,8 @@ def _report(
         git_sha="c220db2",
         git_dirty=False,
         agent_model=agent_model,
-        embedding_model=None,
+        embedding_model="gemini-embedding-2" if mode == "live" else None,
+        retrieval=PRODUCTION_RETRIEVAL if mode == "live" else None,
         sdk_versions={},
         ruleset_version=dataset.metadata.ruleset_version,
         selection={
@@ -368,6 +381,28 @@ def test_live_gate_requires_explicit_release_suite_selection() -> None:
 
 def test_live_gate_requires_expected_model_recorded() -> None:
     assert _failed_checks(_live_gate(_live(agent_model=""))) == {"agent model recorded"}
+
+
+@pytest.mark.parametrize(
+    "retrieval",
+    [
+        None,
+        PRODUCTION_RETRIEVAL.model_copy(
+            update={
+                "embedding_provider": "fake",
+                "embedding_model": "fake-hash-v1",
+                "embedding_dimension": 256,
+                "production_equivalent": False,
+            }
+        ),
+    ],
+)
+def test_live_gate_requires_production_equivalent_retrieval(
+    retrieval: RetrievalIdentity | None,
+) -> None:
+    gate = _live_gate(_live(retrieval=retrieval))
+
+    assert _failed_checks(gate) == {"production-equivalent retrieval"}
 
 
 def test_offline_report_cannot_pass_live_gate() -> None:

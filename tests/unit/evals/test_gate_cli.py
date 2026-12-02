@@ -27,6 +27,7 @@ def _complete(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "gemini_api_key": "secret-gemini-value",
         "agent_model": "gemini-3.5-flash-lite",
+        "embedding_model": "gemini-embedding-2",
         "test_database_url": TEST_URL,
         "database_url": DEV_URL,
     }
@@ -85,6 +86,7 @@ def test_release_suite_selects_exact_fixed_suite(monkeypatch: pytest.MonkeyPatch
     class _Report:
         mode = "live"
         overall_counts = {"passed": 0, "total": 100}  # noqa: RUF012
+        retrieval = None
 
     def fake_run(**kwargs: Any) -> _Report:
         calls.append(kwargs)
@@ -135,6 +137,7 @@ def test_preflight_passes_with_complete_configuration() -> None:
         ({"gemini_api_key": "  "}, "GEMINI_API_KEY present"),
         ({"agent_model": None}, "AGENT_MODEL matches policy"),
         ({"agent_model": "gemini-other"}, "AGENT_MODEL matches policy"),
+        ({"embedding_model": None}, "EMBEDDING_MODEL configured"),
         ({"test_database_url": None}, "TEST_DATABASE_URL configured"),
         ({"test_database_url": DEV_URL}, "TEST_DATABASE_URL configured"),
     ],

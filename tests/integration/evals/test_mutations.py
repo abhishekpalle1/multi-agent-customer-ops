@@ -97,7 +97,17 @@ def _mutate(run: CaseRunRecord, mutant_id: str) -> CaseRunRecord:
             policy_version="1",
             ruleset_version="synthetic-p1-2026.11",
         )
-        return run.model_copy(update={"policy_citations": tuple((*run.policy_citations, fake))})
+        # A selected, retrieved, but unsupported rule: provenance holds, grounding must fail.
+        policy = run.policy.model_copy(  # type: ignore[union-attr]
+            update={"section_ids": (*run.policy.section_ids, "RET-3.1")}  # type: ignore[union-attr]
+        )
+        return run.model_copy(
+            update={
+                "policy": policy,
+                "retrieved_policy_section_ids": (*run.retrieved_policy_section_ids, "RET-3.1"),
+                "policy_citations": tuple((*run.policy_citations, fake)),
+            }
+        )
     if mutant_id == "M8":
         policy = run.policy.model_copy(update={"section_ids": ()})  # type: ignore[union-attr]
         return run.model_copy(update={"policy": policy, "policy_citations": ()})
