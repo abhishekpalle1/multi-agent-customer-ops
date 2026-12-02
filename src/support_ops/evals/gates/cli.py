@@ -20,6 +20,7 @@ from support_ops.evals.contracts import EvaluationRunResult
 from support_ops.evals.gates.checks import live_gate, mutation_gate, offline_gate
 from support_ops.evals.gates.comparison import (
     BaselineSnapshot,
+    baseline_snapshot_problems,
     compare_snapshots,
     snapshot_from_report,
     write_snapshot,
@@ -312,17 +313,7 @@ def _compare(args: argparse.Namespace, policy: QualityGatePolicy) -> GateResult:
 
 def _baseline(args: argparse.Namespace, policy: QualityGatePolicy) -> int:
     report = load_report(args.report)
-    problems = []
-    if report.mode != "live":
-        problems.append(f"mode is {report.mode}, expected live")
-    if (report.dataset_id, report.dataset_version, report.dataset_sha256) != (
-        policy.dataset.dataset_id,
-        policy.dataset.dataset_version,
-        policy.dataset.sha256,
-    ):
-        problems.append("dataset identity differs from policy")
-    if report.report_schema_version != policy.report.schema_version:
-        problems.append("report schema version differs from policy")
+    problems = baseline_snapshot_problems(report, policy)
     if problems:
         print("refusing baseline snapshot: " + "; ".join(problems))
         return EXIT_INPUT

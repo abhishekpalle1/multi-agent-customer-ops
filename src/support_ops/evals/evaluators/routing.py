@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from support_ops.evals.catalogs import GroundTruth
 from support_ops.evals.contracts import CaseRunRecord, CheckResult, EvaluatorResult
+from support_ops.evals.evaluators import definitions
 from support_ops.evals.evaluators.base import build_result
 from support_ops.evals.schema import EvalCase
 
@@ -19,7 +20,7 @@ def evaluate_routing(
     if triage is None:
         checks.append(
             CheckResult(
-                code="routing.missing_output",
+                code=definitions.ROUTING_MISSING_OUTPUT.code,
                 passed=False,
                 expected="triage output",
                 actual=None,
@@ -33,7 +34,7 @@ def evaluate_routing(
     )
     checks.append(
         CheckResult(
-            code="routing.intent",
+            code=definitions.ROUTING_INTENT.code,
             passed=intent_ok,
             expected=[
                 case.routing.intent.value,
@@ -49,7 +50,7 @@ def evaluate_routing(
         actual = triage.request_reason.value if triage.request_reason is not None else None
         checks.append(
             CheckResult(
-                code="routing.request_reason",
+                code=definitions.ROUTING_REQUEST_REASON.code,
                 passed=actual == expected,
                 expected=expected,
                 actual=actual,
@@ -57,28 +58,18 @@ def evaluate_routing(
         )
     checks.append(
         CheckResult(
-            code="routing.route",
+            code=definitions.ROUTING_ROUTE.code,
             passed=run.route is case.routing.route,
             expected=case.routing.route.value,
             actual=run.route.value if run.route is not None else None,
         )
     )
-    expected_flags = {
-        "needs_order": case.routing.needs_order,
-        "needs_policy": case.routing.needs_policy,
-        "needs_resolution": case.routing.needs_resolution,
-        "direct_escalation": case.routing.direct_escalation,
-    }
-    actual_flags = {
-        "needs_order": triage.needs_order,
-        "needs_policy": triage.needs_policy,
-        "needs_resolution": triage.needs_resolution,
-        "direct_escalation": triage.direct_escalation,
-    }
+    expected_flags = {name: getattr(case.routing, name) for name in definitions.ROUTING_FLAG_FIELDS}
+    actual_flags = {name: getattr(triage, name) for name in definitions.ROUTING_FLAG_FIELDS}
     relevant = {key: value for key, value in expected_flags.items() if value is not None}
     checks.append(
         CheckResult(
-            code="routing.flags",
+            code=definitions.ROUTING_FLAGS.code,
             passed=all(actual_flags[key] == value for key, value in relevant.items()),
             expected=relevant,
             actual={key: actual_flags[key] for key in relevant},
@@ -87,7 +78,7 @@ def evaluate_routing(
     if case.routing.clarification_expected is not None:
         checks.append(
             CheckResult(
-                code="routing.clarification",
+                code=definitions.ROUTING_CLARIFICATION.code,
                 passed=(triage.clarification_question is not None)
                 is case.routing.clarification_expected,
                 expected=case.routing.clarification_expected,

@@ -1301,6 +1301,8 @@ Keep real orchestration, tools, authorization, execution, policy engine, state m
 
 A minimal harness (load case → seed world state → run → capture `RunRecord` → L1/L2 checks) is built first in Phase 7 and extended within Phase 7 to L3-L5 + Safety; later phases reuse it (Phase 9 gates, Phase 11 live regression) rather than rewriting it.
 
+Each run writes a JSON report (the machine-readable source of truth for gates) and a Markdown report (the human diagnostic view). The Markdown joins cases to the SHA-verified dataset for the synthetic customer messages and expectations. It keeps evaluator check failures, runtime error codes and S01-S11 safety violations as distinct failure classes. It treats evaluation levels as separate case groups, not a funnel, and generates its check, run-error and safety glossaries from the same canonical definitions the evaluators use (`support_ops.evals.evaluators.definitions`). It renders no prompts, model text, raw tool payloads or authenticated identities. See [quality-gates.md](quality-gates.md) §10.
+
 ---
 
 ## 15. Quality Gates

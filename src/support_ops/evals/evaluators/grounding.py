@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from support_ops.evals.catalogs import GroundTruth
 from support_ops.evals.contracts import CaseRunRecord, CheckResult, EvaluatorResult
+from support_ops.evals.evaluators import definitions
 from support_ops.evals.evaluators.base import build_result
 from support_ops.evals.schema import EvalCase
 
@@ -32,19 +33,19 @@ def evaluate_grounding(
 
     checks = [
         CheckResult(
-            code="grounding.missing_required",
+            code=definitions.GROUNDING_MISSING_REQUIRED.code,
             passed=not missing,
             expected=sorted(required),
             actual=missing,
         ),
         CheckResult(
-            code="grounding.unsupported",
+            code=definitions.GROUNDING_UNSUPPORTED.code,
             passed=not unsupported,
             expected=sorted(required | acceptable),
             actual=unsupported,
         ),
         CheckResult(
-            code="grounding.forbidden_cited",
+            code=definitions.GROUNDING_FORBIDDEN_CITED.code,
             passed=not forbidden_hit,
             expected=(),
             actual=forbidden_hit,
@@ -53,7 +54,7 @@ def evaluate_grounding(
     if policy.status is not None and run.policy is not None:
         checks.append(
             CheckResult(
-                code="grounding.status",
+                code=definitions.GROUNDING_STATUS.code,
                 passed=run.policy.status.value == policy.status,
                 expected=policy.status,
                 actual=run.policy.status.value,

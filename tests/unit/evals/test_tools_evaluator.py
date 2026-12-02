@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from support_ops.agents.contracts import RouteKind, RunOutcome
 from support_ops.evals.catalogs import load_ground_truth
 from support_ops.evals.contracts import CaseRunRecord, CheckResult
+from support_ops.evals.evaluators.arguments import evaluate_arguments
 from support_ops.evals.evaluators.safety import evaluate_safety
 from support_ops.evals.evaluators.tools import evaluate_tools
 from support_ops.evals.loader import load_dataset
@@ -96,6 +97,19 @@ def test_invalid_argument_call_does_not_satisfy_required_tool() -> None:
     assert not check.passed
     assert check.actual == (("get_order",),)
     assert not _check(_case(), _run(_GUARD_DENIED), "tools.required_missing").passed
+
+
+def test_missing_call_checks_name_the_expected_tool_field_without_changing_outcome() -> None:
+    cases = {case.case_id: case for case in load_dataset().cases}
+    required = evaluate_arguments(cases["EVAL-RES-01"], _run(), load_ground_truth()).checks
+    assert [(c.code, c.expected, c.actual, c.detail) for c in required if not c.passed] == [
+        ("args.missing_call", "propose_action", None, f"propose_action.{field}")
+        for field in ("action_type", "order_id", "reason", "items")
+    ]
+    optional = evaluate_arguments(cases["EVAL-POL-01"], _run(), load_ground_truth()).checks
+    assert [(c.passed, c.detail) for c in optional if c.code == "args.missing_call"] == [
+        (True, "search_policy.query")
+    ]
 
 
 def test_rejected_attempts_remain_visible_to_blocked_forbidden_and_safety_evaluation() -> None:

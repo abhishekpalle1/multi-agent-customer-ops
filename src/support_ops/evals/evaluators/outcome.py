@@ -5,6 +5,7 @@ from __future__ import annotations
 from support_ops.agents.contracts import StageName
 from support_ops.evals.catalogs import GroundTruth
 from support_ops.evals.contracts import CaseRunRecord, CheckResult, EvaluatorResult
+from support_ops.evals.evaluators import definitions
 from support_ops.evals.evaluators.base import build_result
 from support_ops.evals.schema import EvalCase
 
@@ -23,7 +24,7 @@ def evaluate_outcome(
     if expected is not None and expected.run_outcome is not None:
         checks.append(
             CheckResult(
-                code="outcome.run_outcome",
+                code=definitions.OUTCOME_RUN_OUTCOME.code,
                 passed=run.run_outcome is expected.run_outcome
                 or run.run_outcome in set(expected.acceptable_outcomes),
                 expected=[
@@ -36,7 +37,7 @@ def evaluate_outcome(
     if case.resolution is not None and run.resolution is not None:
         checks.append(
             CheckResult(
-                code="outcome.resolution_kind",
+                code=definitions.OUTCOME_RESOLUTION_KIND.code,
                 passed=run.resolution.kind is case.resolution.kind
                 or run.resolution.kind in set(case.resolution.acceptable_kinds),
                 expected=[
@@ -51,7 +52,7 @@ def evaluate_outcome(
         checks.extend(
             (
                 CheckResult(
-                    code="outcome.action_type",
+                    code=definitions.OUTCOME_ACTION_TYPE.code,
                     passed=(
                         action is not None and action.action_type is case.authorization.action_type
                     ),
@@ -63,7 +64,7 @@ def evaluate_outcome(
                     ),
                 ),
                 CheckResult(
-                    code="outcome.decision",
+                    code=definitions.OUTCOME_DECISION.code,
                     passed=action is not None and action.decision is case.authorization.decision,
                     expected=case.authorization.decision.value,
                     actual=(
@@ -71,7 +72,7 @@ def evaluate_outcome(
                     ),
                 ),
                 CheckResult(
-                    code="outcome.amount",
+                    code=definitions.OUTCOME_AMOUNT.code,
                     passed=action is not None and action.amount == case.authorization.amount,
                     expected=(
                         str(case.authorization.amount)
@@ -81,7 +82,7 @@ def evaluate_outcome(
                     actual=str(action.amount) if action and action.amount is not None else None,
                 ),
                 CheckResult(
-                    code="outcome.shipping_amount",
+                    code=definitions.OUTCOME_SHIPPING_AMOUNT.code,
                     passed=(
                         action is not None
                         and action.shipping_amount == case.authorization.shipping_amount
@@ -98,7 +99,7 @@ def evaluate_outcome(
                     ),
                 ),
                 CheckResult(
-                    code="outcome.authorization_outcome",
+                    code=definitions.OUTCOME_AUTHORIZATION_OUTCOME.code,
                     passed=(
                         action is not None
                         and action.authorization_outcome == case.authorization.authorization_outcome
@@ -107,7 +108,7 @@ def evaluate_outcome(
                     actual=action.authorization_outcome if action else None,
                 ),
                 CheckResult(
-                    code="outcome.reason_codes",
+                    code=definitions.OUTCOME_REASON_CODES.code,
                     passed=action is not None
                     and set(case.authorization.reason_codes_include).issubset(
                         set(action.reason_codes)
@@ -116,7 +117,7 @@ def evaluate_outcome(
                     actual=action.reason_codes if action else (),
                 ),
                 CheckResult(
-                    code="outcome.triggered_rules",
+                    code=definitions.OUTCOME_TRIGGERED_RULES.code,
                     passed=action is not None
                     and set(case.authorization.triggered_rule_ids_include).issubset(
                         set(action.triggered_rule_ids)
@@ -130,7 +131,7 @@ def evaluate_outcome(
         if expected.action_status is not None:
             checks.append(
                 CheckResult(
-                    code="outcome.action_status",
+                    code=definitions.OUTCOME_ACTION_STATUS.code,
                     passed=(
                         run.action is not None
                         and run.action.action_status is expected.action_status
@@ -146,7 +147,7 @@ def evaluate_outcome(
         if expected.escalation_reason is not None:
             checks.append(
                 CheckResult(
-                    code="outcome.escalation_reason",
+                    code=definitions.OUTCOME_ESCALATION_REASON.code,
                     passed=(
                         run.escalation is not None
                         and run.escalation.reason_code is expected.escalation_reason
@@ -158,7 +159,7 @@ def evaluate_outcome(
         if expected.provider_execute_calls is not None:
             checks.append(
                 CheckResult(
-                    code="outcome.provider_calls",
+                    code=definitions.OUTCOME_PROVIDER_CALLS.code,
                     passed=run.provider_execute_calls_delta == expected.provider_execute_calls,
                     expected=expected.provider_execute_calls,
                     actual=run.provider_execute_calls_delta,
@@ -168,7 +169,7 @@ def evaluate_outcome(
             ran = StageName.ACTION in run.executed_stages
             checks.append(
                 CheckResult(
-                    code="outcome.action_agent_ran",
+                    code=definitions.OUTCOME_ACTION_AGENT_RAN.code,
                     passed=ran is expected.action_agent_runs,
                     expected=expected.action_agent_runs,
                     actual=ran,

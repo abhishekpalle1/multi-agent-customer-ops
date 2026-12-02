@@ -66,6 +66,22 @@ class BaselineSnapshot(_Frozen):
     cases: tuple[BaselineCase, ...]
 
 
+def baseline_snapshot_problems(report: EvaluationRunResult, policy: QualityGatePolicy) -> list[str]:
+    """Reasons `gate baseline` refuses to snapshot this report (empty = compatible)."""
+    problems = []
+    if report.mode != "live":
+        problems.append(f"mode is {report.mode}, expected live")
+    if (report.dataset_id, report.dataset_version, report.dataset_sha256) != (
+        policy.dataset.dataset_id,
+        policy.dataset.dataset_version,
+        policy.dataset.sha256,
+    ):
+        problems.append("dataset identity differs from policy")
+    if report.report_schema_version != policy.report.schema_version:
+        problems.append("report schema version differs from policy")
+    return problems
+
+
 def snapshot_from_report(
     report: EvaluationRunResult,
     policy: QualityGatePolicy,
