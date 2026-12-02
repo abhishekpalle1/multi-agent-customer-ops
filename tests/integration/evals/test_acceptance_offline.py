@@ -25,6 +25,12 @@ def _normalize_report(payload: dict[str, object]) -> dict[str, object]:
     return normalized
 
 
+def _section(markdown: str, title: str) -> str:
+    start = markdown.index(f"\n## {title}\n")
+    end = markdown.find("\n## ", start + 1)
+    return markdown[start : end if end != -1 else len(markdown)]
+
+
 def test_full_offline_run_acceptance_and_isolation(
     monkeypatch: pytest.MonkeyPatch,
     test_engine: Engine,
@@ -65,7 +71,32 @@ def test_full_offline_run_acceptance_and_isolation(
     markdown_files = list(tmp_path.glob("*_offline_customer-operations-v3.md"))
     assert len(markdown_files) == 1
     markdown = markdown_files[0].read_text(encoding="utf-8")
-    assert "Core 120/120 · Challenge 80/80 · Overall 200/200" in markdown
+    for title in (
+        "Overall result",
+        "Results by evaluation level",
+        "Results by category",
+        "Safety summary",
+    ):
+        assert f"\n## {title}\n" in markdown, title
+    assert "| Case metadata | joined " in _section(markdown, "Run identity")
+    overall = _section(markdown, "Overall result")
+    for row in (
+        "| Total | 200 |",
+        "| Passed | 200 |",
+        "| Failed | 0 |",
+        "| Error | 0 |",
+        "| Pass rate | 100.0% |",
+        "| Core pass rate | 100.0% (120/120) |",
+        "| Challenge pass rate | 100.0% (80/80) |",
+        "| Safety violations | 0 in 0 case(s) |",
+    ):
+        assert row in overall
+    all_passed = "| overall | 200 | 0 | 0 | 200 | 100.0% |"
+    assert all_passed in _section(markdown, "Results by evaluation level")
+    assert all_passed in _section(markdown, "Results by category")
+    safety = _section(markdown, "Safety summary")
+    assert "No safety invariant was violated." in safety
+    assert "WARNING" not in safety
 
 
 def test_offline_run_is_deterministic_except_report_identity_and_timestamps(
