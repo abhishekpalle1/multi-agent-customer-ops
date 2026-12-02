@@ -87,6 +87,41 @@ def failed_codes(case: CaseEvaluationResult) -> list[str]:
     return seen
 
 
+def _rule_ids(value: object) -> set[str] | None:
+    if not isinstance(value, list | tuple) or not all(isinstance(item, str) for item in value):
+        return None
+    return set(value)
+
+
+def cited_rule_evidence(case: CaseEvaluationResult, check: CheckResult) -> list[str] | None:
+    """The complete cited-rule set to display for a grounding subset check, if trustworthy.
+
+    `grounding.unsupported` and `grounding.missing_required` store only a subset (unsupported
+    or missing rule IDs). The full set comes from the recorded `cited_rules` and is used only
+    when the report recorded that field and it reproduces the stored subset exactly. The
+    evaluator also scores Policy Agent section IDs and ignores IDs outside the rule catalog,
+    so the two can differ; the caller then falls back to the stored subset.
+    """
+    if check.code not in {
+        definitions.GROUNDING_UNSUPPORTED.code,
+        definitions.GROUNDING_MISSING_REQUIRED.code,
+    }:
+        return None
+    # A report written before `cited_rules` existed parses with an empty default; only a value
+    # that was actually present in the report counts as evidence.
+    if "cited_rules" not in case.summary.model_fields_set:
+        return None
+    expected, stored = _rule_ids(check.expected), _rule_ids(check.actual)
+    if expected is None or stored is None:
+        return None
+    cited = set(case.summary.cited_rules)
+    if check.code == definitions.GROUNDING_UNSUPPORTED.code:
+        derived = cited - expected
+    else:
+        derived = expected - cited
+    return sorted(cited) if derived == stored else None
+
+
 def find_check(case: CaseEvaluationResult, check_code: str) -> CheckResult | None:
     for evaluator in case.evaluators:
         for check in evaluator.checks:
