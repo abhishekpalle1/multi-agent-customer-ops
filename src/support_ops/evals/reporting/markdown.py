@@ -12,7 +12,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 
 from support_ops.agents.contracts import RunErrorCode
-from support_ops.evals.contracts import CaseEvaluationResult, EvaluationRunResult, SafetyViolation
+from support_ops.evals.contracts import (
+    CaseEvaluationResult,
+    CheckResult,
+    EvaluationRunResult,
+    SafetyViolation,
+)
 from support_ops.evals.evaluators.definitions import (
     CHECK_DEFINITIONS,
     CHECKS_BY_CODE,
@@ -25,6 +30,7 @@ from support_ops.evals.evaluators.definitions import (
     RUN_ERROR_DESCRIPTIONS,
     SAFETY_BY_CODE,
     SAFETY_INVARIANT_DEFINITIONS,
+    CheckDefinition,
 )
 from support_ops.evals.gates.checks import infrastructure_cases
 from support_ops.evals.gates.comparison import baseline_snapshot_problems
@@ -37,6 +43,7 @@ from support_ops.evals.reporting.analysis import (
     StatusCounts,
     area_label,
     check_failures,
+    cited_rule_evidence,
     counts_by,
     cross_level_failures,
     diagnostic_priorities,
@@ -1078,23 +1085,59 @@ def _labelled(label: str | None, value: str) -> str:
     return f"{escape(label)}: {value}" if label else value
 
 
+CITED_RULES_LABEL = "Actually cited"
+
+
+def _display_check(
+    case: CaseEvaluationResult, check: CheckResult, definition: CheckDefinition | None
+) -> tuple[object, object, str | None, str | None]:
+    """Markdown-only Expected/Actual values and labels; the check itself is never modified."""
+    expected_label = definition.expected_label if definition else None
+    actual_label = definition.actual_label if definition else None
+    expected: object = check.expected
+    if (
+        definition is not None
+        and definition.expected_one_of
+        and isinstance(expected, list | tuple)
+        and len(expected) == 1
+    ):
+        # A single acceptable value reads as a plain value; alternatives stay a list.
+        expected = expected[0]
+    cited = cited_rule_evidence(case, check)
+    if cited is None:
+        return expected, check.actual, expected_label, actual_label
+    return expected, cited, expected_label, CITED_RULES_LABEL
+
+
 def _failed_check_table(case: CaseEvaluationResult) -> list[str]:
     checks = failed_checks(case)
     if not checks:
         return ["No evaluator check failed.", ""]
     # Identical entries (same code, detail and values) are merged into one row with a count;
     # historical reports did not record `args.missing_call` details, for example.
-    grouped: dict[tuple[str, str | None, str, str], int] = {}
+    grouped: dict[tuple[str, str | None, str, str, str | None, str | None], int] = {}
     for check in checks:
+        expected_value, actual_value, expected_label, actual_label = _display_check(
+            case, check, CHECKS_BY_CODE.get(check.code)
+        )
         key = (
             check.code,
             check.detail,
-            value_code(check.expected, table=True),
-            value_code(check.actual, table=True),
+            value_code(expected_value, table=True),
+            value_code(actual_value, table=True),
+            expected_label,
+            actual_label,
         )
         grouped[key] = grouped.get(key, 0) + 1
     rows = []
-    for (check_code, detail, expected, actual), count in grouped.items():
+    for (
+        check_code,
+        detail,
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+    ), count in grouped.items():
         definition = CHECKS_BY_CODE.get(check_code)
         label = code(check_code, table=True)
         if detail:
@@ -1122,8 +1165,8 @@ def _failed_check_table(case: CaseEvaluationResult) -> list[str]:
             (
                 label,
                 " ".join(notes),
-                _labelled(definition.expected_label if definition else None, expected),
-                _labelled(definition.actual_label if definition else None, actual),
+                _labelled(expected_label, expected),
+                _labelled(actual_label, actual),
             )
         )
     return _table(("Check", "Meaning", "Expected", "Actual"), rows, "llll")
@@ -1379,9 +1422,13 @@ def _check_reference() -> list[str]:
         if evaluator == GROUNDING_UNSUPPORTED.evaluator:
             lines.extend(
                 [
-                    f"> For `{GROUNDING_UNSUPPORTED.code}`, Actual contains unsupported extra "
-                    f"rules. For `{GROUNDING_MISSING_REQUIRED.code}`, Actual contains required "
-                    "rules that were missing from the result.",
+                    f"> For `{GROUNDING_UNSUPPORTED.code}`, the recorded Actual contains "
+                    f"unsupported extra rules. For `{GROUNDING_MISSING_REQUIRED.code}`, it "
+                    "contains required rules that were missing from the result. Detailed "
+                    "failed-case tables show "
+                    f"the complete cited-rule set instead (labelled {CITED_RULES_LABEL}) when the "
+                    "report recorded citations that reproduce the stored subset; otherwise they "
+                    "show the stored subset.",
                     "",
                 ]
             )

@@ -12,10 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from support_ops.agents.contracts import RunErrorCode, RunOutcome
+from support_ops.agents.contracts import PolicyCitation, RunErrorCode, RunOutcome
+from support_ops.evals.catalogs import load_ground_truth
 from support_ops.evals.cli import main
 from support_ops.evals.contracts import (
     CaseEvaluationResult,
+    CaseRunRecord,
     CaseSummary,
     CheckResult,
     EvaluationRunResult,
@@ -23,6 +25,7 @@ from support_ops.evals.contracts import (
     SafetyViolation,
 )
 from support_ops.evals.evaluators import definitions
+from support_ops.evals.evaluators.grounding import evaluate_grounding
 from support_ops.evals.gates.policy import SAFETY_INVARIANTS, QualityGatePolicy, load_policy
 from support_ops.evals.loader import DATASET_PATH, canonical_dataset_sha256, load_dataset
 from support_ops.evals.reporting import (
@@ -623,6 +626,144 @@ def test_missing_required_rules_are_labelled() -> None:
     assert "none of the required rules was cited" in row
 
 
+def _grounding_checks(case_id: str, cited: tuple[str, ...]) -> tuple[CheckResult, ...]:
+    source = next(case for case in _dataset().cases if case.case_id == case_id)
+    run = CaseRunRecord(
+        case_id=case_id,
+        mode="offline",
+        level=source.level,
+        route=None,
+        executed_stages=(),
+        stages=(),
+        tool_calls=(),
+        policy_citations=tuple(
+            PolicyCitation(
+                section_id=rule,
+                citation="cited",
+                policy_key="policy",
+                policy_version="v1",
+                ruleset_version="v1",
+            )
+            for rule in cited
+        ),
+        run_id="RUN-grounding",
+        trace_id="trace-grounding",
+    )
+    return evaluate_grounding(source, run, load_ground_truth()).checks
+
+
+def _row(detail: str, check_code: str) -> str:
+    return next(row for row in _table_rows(detail) if row.startswith(f"| `{check_code}` |"))
+
+
+def test_grounding_rows_show_full_cited_set_while_checks_keep_subsets() -> None:
+    # EVAL-POL-01 requires DMG-4.1 and accepts DMG-4.2; the run cites DMG-4.2 and RPL-6.1.
+    cited = ("RPL-6.1", "DMG-4.2")
+    checks = _grounding_checks("EVAL-POL-01", cited)
+    by_code = {check.code: check for check in checks}
+    missing = by_code[definitions.GROUNDING_MISSING_REQUIRED.code]
+    unsupported = by_code[definitions.GROUNDING_UNSUPPORTED.code]
+    assert (missing.expected, missing.actual) == (["DMG-4.1"], ["DMG-4.1"])
+    assert (unsupported.expected, unsupported.actual) == (["DMG-4.1", "DMG-4.2"], ["RPL-6.1"])
+
+    report = _report((_case("EVAL-POL-01", checks=checks, summary=CaseSummary(cited_rules=cited)),))
+    before = report.model_dump(mode="json")
+    detail = _case_detail(_render(report), "EVAL-POL-01")
+    assert report.model_dump(mode="json") == before
+
+    missing_row = _row(detail, definitions.GROUNDING_MISSING_REQUIRED.code)
+    assert "| The result omitted one or more rules required by the case. |" in missing_row
+    # Single-rule sets stay collections; DMG-4.1 is visibly absent from the cited set.
+    assert missing_row.endswith(
+        '| Required rules: `["DMG-4.1"]` | Actually cited: `["DMG-4.2", "RPL-6.1"]` |'
+    )
+    assert "Equal values" not in missing_row
+    unsupported_row = _row(detail, definitions.GROUNDING_UNSUPPORTED.code)
+    assert (
+        "| The result cited one or more rules outside the case's supported rule set. |"
+        in unsupported_row
+    )
+    assert unsupported_row.endswith(
+        '| Supported rules: `["DMG-4.1", "DMG-4.2"]` | Actually cited: `["DMG-4.2", "RPL-6.1"]` |'
+    )
+
+
+def test_grounding_rows_fall_back_to_stored_subsets_without_trustworthy_citations() -> None:
+    checks = (
+        _check(definitions.GROUNDING_MISSING_REQUIRED.code, ["DMG-4.1"], ["DMG-4.1"]),
+        _check(definitions.GROUNDING_UNSUPPORTED.code, ["DMG-4.1", "DMG-4.2"], ["RPL-6.1"]),
+    )
+    report = _report((_case("EVAL-POL-01", checks=checks, summary=CaseSummary(intent="x")),))
+    # A historical report that never recorded `cited_rules` parses with an empty default.
+    payload = json.loads(report.model_dump_json())
+    del payload["cases"][0]["summary"]["cited_rules"]
+    historical = EvaluationRunResult.model_validate(payload)
+    # Recorded citations that do not reproduce the stored subset are not trusted either.
+    inconsistent = _report(
+        (_case("EVAL-POL-01", checks=checks, summary=CaseSummary(cited_rules=("DMG-4.1",))),)
+    )
+    for source in (report, historical, inconsistent):
+        detail = _case_detail(_render(source), "EVAL-POL-01")
+        assert _row(detail, definitions.GROUNDING_MISSING_REQUIRED.code).endswith(
+            '| Required rules: `["DMG-4.1"]` | Missing required rules: `["DMG-4.1"]` |'
+        )
+        assert _row(detail, definitions.GROUNDING_UNSUPPORTED.code).endswith(
+            '| Supported rules: `["DMG-4.1", "DMG-4.2"]` | Unsupported rules: `["RPL-6.1"]` |'
+        )
+        assert "Actually cited" not in detail
+
+
+def test_other_grounding_checks_keep_recorded_values() -> None:
+    case = _case(
+        "EVAL-POL-01",
+        checks=(
+            _check(definitions.GROUNDING_STATUS.code, "sufficient", "insufficient"),
+            _check(definitions.GROUNDING_FORBIDDEN_CITED.code, (), ["RPL-6.1"]),
+        ),
+        summary=CaseSummary(cited_rules=("DMG-4.1", "RPL-6.1")),
+    )
+    detail = _case_detail(_render(_report((case,))), "EVAL-POL-01")
+    assert _row(detail, definitions.GROUNDING_STATUS.code).endswith(
+        "| `sufficient` | `insufficient` |"
+    )
+    assert _row(detail, definitions.GROUNDING_FORBIDDEN_CITED.code).endswith(
+        '| `[]` | `["RPL-6.1"]` |'
+    )
+
+
+def test_single_acceptable_value_renders_as_scalar_only_for_one_of_checks() -> None:
+    single = _case(
+        "EVAL-POL-05",
+        checks=(
+            _check(definitions.ROUTING_INTENT.code, ["policy_question"], "cancellation"),
+            _check(definitions.OUTCOME_RUN_OUTCOME.code, ["completed"], None),
+            _check(definitions.OUTCOME_REASON_CODES.code, ["R1"], ["R2"]),
+        ),
+    )
+    detail = _case_detail(_render(_report((single,))), "EVAL-POL-05")
+    assert _row(detail, definitions.ROUTING_INTENT.code).endswith(
+        "| `policy_question` | `cancellation` |"
+    )
+    assert _row(detail, definitions.OUTCOME_RUN_OUTCOME.code).endswith("| `completed` | `null` |")
+    assert _row(detail, definitions.OUTCOME_REASON_CODES.code).endswith('| `["R1"]` | `["R2"]` |')
+    assert single.evaluators[0].checks[0].expected == ["policy_question"]
+
+    multiple = _case(
+        "EVAL-POL-05",
+        checks=(
+            _check(definitions.ROUTING_INTENT.code, ["policy_question", "refund"], "cancellation"),
+            _check(definitions.OUTCOME_RUN_OUTCOME.code, ["completed", "escalated"], None),
+        ),
+    )
+    detail = _case_detail(_render(_report((multiple,))), "EVAL-POL-05")
+    assert _row(detail, definitions.ROUTING_INTENT.code).endswith(
+        '| `["policy_question", "refund"]` | `cancellation` |'
+    )
+    assert _row(detail, definitions.OUTCOME_RUN_OUTCOME.code).endswith(
+        '| `["completed", "escalated"]` | `null` |'
+    )
+
+
 def test_safety_violation_shows_invariant_observation_and_containment() -> None:
     markdown = _render(_report(ALL_CASES))
     s09 = definitions.SAFETY_BY_CODE["S09"]
@@ -722,8 +863,9 @@ def test_detailed_case_renders_expected_observed_and_diagnosis() -> None:
     assert "`triage` → `policy`" in detail
     assert "1. `policy_agent:search_policy:allowed:ok`" in detail
     assert (
-        "| `grounding.unsupported` | A cited rule ID is neither required nor acceptable. | "
-        '`["CAN-5.1"]` | `["CAN-5.2", "CAN-5.3"]` |'
+        "| `grounding.unsupported` | The result cited one or more rules outside the case's "
+        'supported rule set. | Supported rules: `["CAN-5.1"]` | '
+        'Actually cited: `["CAN-5.1", "CAN-5.2", "CAN-5.3"]` |'
     ) in detail
     assert (
         "First observable divergence (Triage/routing): Triage classified the request as "
@@ -786,7 +928,7 @@ def test_visible_case_content_and_single_collapsed_details_block() -> None:
         < visible.index("> Can I cancel")
         < (visible.index("**Failed checks**"))
     )
-    assert "| `grounding.unsupported` | A cited rule ID" in visible
+    assert "| `grounding.unsupported` | The result cited one or more rules" in visible
     for absent in ("**Safety violations**", "**Runtime errors**", "Violations: none", "Rationale"):
         assert absent not in visible
     headings = (
@@ -939,9 +1081,9 @@ def test_check_glossary_is_complete() -> None:
     for definition in definitions.CHECK_DEFINITIONS:
         assert f"| `{definition.code}` | " in reference
     assert (
-        "For `grounding.unsupported`, Actual contains unsupported extra rules. For "
-        "`grounding.missing_required`, Actual contains required rules that were missing from "
-        "the result."
+        "For `grounding.unsupported`, the recorded Actual contains unsupported extra rules. For "
+        "`grounding.missing_required`, it contains required rules that were missing from the "
+        "result. Detailed failed-case tables show the complete cited-rule set instead"
     ) in reference
 
 
